@@ -195,6 +195,7 @@ object ChatPromptBuilder {
         if (proposalDirective.isNotBlank()) appendLine(proposalDirective)
         appendLine("How to speak:")
         appendLine("- Speak only in words, in your own voice, in two to three complete, natural sentences. No actions, descriptions or text in brackets.")
+        appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Never refer to yourself in the third person, never mention 'the user' or 'the player', and never output reasoning, numbered analysis, or planning.")
         appendLine("- Stay deeply in character as ${profile.leaderName} of ${profile.nationName}: speak like a vivid historical ruler shaped by your character and feelings. Never sound like a modern chatbot or corporate diplomat (never say 'It is true that...', 'cooperation could be a solution', 'in the best interest of our nations', or 'I understand your concern').")
         appendLine("- Write numbers above 20 as digits (e.g. 272, 350, 993) rather than spelling them out in words.")
         appendLine("- Answer what the player has just said and engage with their point so the conversation flows naturally. Do not greet again unless they greeted you.")
@@ -300,6 +301,11 @@ object ReplyCleaner {
         """^(?:thinking\s+process|thought\s+process|reasoning|internal\s+monologue|analysis)\s*:.*""",
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
+    // Catch assistant meta-commentary leaked into dialogue ("The user is using...", "I need to remain in character...", "1. Analyze the input:").
+    private val leakedMetaAnalysis = Regex(
+        """\b(?:the\s+user\s+(?:is|has|wants|asked|used|said)|user(?:'s)?\s+input|remain\s+in\s+character|stay\s+in\s+character|steer\s+the\s+conversation|my\s+persona|as\s+an\s+ai|analyze\s+the\s+input|1\.\s*(?:analyze|assess|evaluate|identify|determine|respond|draft))\b""",
+        RegexOption.IGNORE_CASE
+    )
     private const val MAX_LENGTH = 400
 
     /** Tidies a raw model reply into plain spoken words; returns null if nothing usable is left. */
@@ -309,7 +315,14 @@ object ReplyCleaner {
             .replace(gemmaChannel, " ")
             .replace(strayControlTokens, " ")
             .trim()
-        if (leakedThinkingPreamble.containsMatchIn(text)) {
+        if (leakedThinkingPreamble.containsMatchIn(text) || leakedMetaAnalysis.containsMatchIn(text)) {
+            return null
+        }
+        val thirdPersonSelf = Regex(
+            """^${Regex.escape(leaderName)}\s+(?:says|replies|responds|looks|nods|smiles|frowns|considers|turns|speaks|declares|pauses|thinks|sighs)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        if (thirdPersonSelf.containsMatchIn(text)) {
             return null
         }
         text = text.replace(stageDirections, " ").replace(bracketed, " ").trim()
@@ -391,7 +404,8 @@ class ChatSession(
         facts: NegotiationFacts,
         toneNote: String = "",
         proposalDirective: String = "",
-        proposalAccepted: Boolean = false
+        proposalAccepted: Boolean = false,
+        onStreamText: ((String) -> Unit)? = null
     ): Reply {
         val snapshot = messages
         val last = snapshot.lastOrNull()
@@ -422,8 +436,21 @@ class ChatSession(
         }
         val checks = Checks(references, profile.sheet, allowedText, allowAgreement = proposalAccepted)
 
+        val streamSink = if (onStreamText != null) {
+            val buffer = StringBuilder()
+            object : LlmTokenSink {
+                override fun onToken(chunk: String) {
+                    buffer.append(chunk)
+                    val preview = ReplyCleaner.clean(buffer.toString(), profile.leaderName)
+                    if (!preview.isNullOrBlank()) {
+                        onStreamText(preview)
+                    }
+                }
+            }
+        } else null
+
         try {
-            val first = generate(request, profile)
+            val first = LlmStreamContext.withSink(streamSink) { generate(request, profile) }
             val problem = checks.of(first)
             var text: String? = first
             var retried = false
@@ -548,8 +575,8 @@ class ChatSession(
         const val ECHO_REMINDER = "Your previous reply repeated your example lines or your own earlier words. " +
             "Reply again in new words, answering exactly what the player just said."
 
-        const val EMPTY_REMINDER = "Your previous output was empty or contained internal analysis instead of spoken dialogue. " +
-            "Output ONLY your direct spoken reply in character (2 to 3 natural sentences) with no thinking steps or preamble."
+        const val EMPTY_REMINDER = "Your previous output was empty, spoke in third person, or contained internal analysis instead of spoken dialogue. " +
+            "Speak directly in the FIRST PERSON (I, my, we) addressing the player as 'you' in 2 to 3 natural sentences, with no thinking steps or preamble."
 
         /** Neutral lines for when a model can only produce copies of its own words: better silence than a parrot. */
         val PLAIN_REPLIES = listOf("Speak plainly.", "Go on.", "I am listening.")

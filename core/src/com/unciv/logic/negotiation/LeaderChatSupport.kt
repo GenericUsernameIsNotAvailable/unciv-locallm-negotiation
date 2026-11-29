@@ -129,11 +129,16 @@ object PlatformLlm {
     }
 }
 
-internal object LlmSettings {
+object LlmSettings {
     const val DEFAULT_URL = "http://localhost:11434/v1"
     const val DEFAULT_MODEL = "gemma4:e2b"
+    private const val SETTINGS_FILE_NAME = "llm-settings.properties"
+    private const val KEY_SELECTED_MODEL = "selectedModel"
 
-    /** Set from the console or the in-game Model popup; lasts until the game is closed. */
+    private val settingsLock = Any()
+    @Volatile private var loadedSettingsDir: String? = null
+
+    /** Set from the console, Settings -> AI Models, or the in-game Model popup. Persisted via [selectModel]. */
     @Volatile var modelOverride: String? = null
 
     /** Set from the console or the in-game Model popup so mobile/iPad devices can point to a PC on Wi-Fi. */
@@ -159,11 +164,62 @@ internal object LlmSettings {
         selectedSpec = { MobileModelSpec.byIdOrDefault(current().model) }
     )
 
-    fun current() = LlmEndpoint(
-        baseUrl = urlOverride ?: System.getenv("UNCIV_LLM_URL") ?: DEFAULT_URL,
-        model = modelOverride ?: System.getenv("UNCIV_LLM_MODEL") ?: DEFAULT_MODEL,
-        apiKey = System.getenv("UNCIV_LLM_KEY")
-    )
+    private fun ensurePersistedSettingsLoaded() {
+        val dir = try { PlatformLlm.resolveModelsDirectory() } catch (_: Throwable) { return }
+        val dirKey = dir.absolutePath
+        if (loadedSettingsDir == dirKey) return
+        synchronized(settingsLock) {
+            if (loadedSettingsDir == dirKey) return
+            loadedSettingsDir = dirKey
+            if (modelOverride != null) return
+            val file = File(dir, SETTINGS_FILE_NAME)
+            if (!file.isFile) return
+            try {
+                val props = java.util.Properties()
+                file.inputStream().use { props.load(it) }
+                val saved = props.getProperty(KEY_SELECTED_MODEL)?.trim()
+                if (!saved.isNullOrEmpty()) {
+                    modelOverride = saved
+                }
+            } catch (_: Throwable) {
+                // Ignore corrupt or unreadable properties file
+            }
+        }
+    }
+
+    /** Selects [modelTagOrId] as the active model and persists it so it survives app restarts. */
+    fun selectModel(modelTagOrId: String) {
+        val trimmed = modelTagOrId.trim()
+        if (trimmed.isEmpty()) return
+        val previous = current().model
+        modelOverride = trimmed
+        try {
+            val dir = PlatformLlm.resolveModelsDirectory()
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, SETTINGS_FILE_NAME)
+            val props = java.util.Properties()
+            if (file.isFile) {
+                try { file.inputStream().use { props.load(it) } } catch (_: Throwable) {}
+            }
+            props.setProperty(KEY_SELECTED_MODEL, trimmed)
+            file.outputStream().use { props.store(it, "Unciv-LLM persistent model preferences") }
+            loadedSettingsDir = dir.absolutePath
+        } catch (_: Throwable) {
+            // Keep in-memory override even if disk write fails
+        }
+        if (!previous.equals(trimmed, ignoreCase = true)) {
+            onDeviceBackend.unload()
+        }
+    }
+
+    fun current(): LlmEndpoint {
+        ensurePersistedSettingsLoaded()
+        return LlmEndpoint(
+            baseUrl = urlOverride ?: System.getenv("UNCIV_LLM_URL") ?: DEFAULT_URL,
+            model = modelOverride ?: System.getenv("UNCIV_LLM_MODEL") ?: DEFAULT_MODEL,
+            apiKey = System.getenv("UNCIV_LLM_KEY")
+        )
+    }
 
     fun isUsingOnDevice(): Boolean = preferOnDevice && PlatformLlm.nativeBridge != null
 

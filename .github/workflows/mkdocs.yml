@@ -1,4 +1,4 @@
-name: Deploy docs and web build to gh-pages
+name: Deploy docs to gh-pages
 on:
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: "pages-docs"
@@ -19,53 +19,43 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: 3.x
       - run: pip install mkdocs-material mkdocs-awesome-pages-plugin
       - run: mkdocs build --site-dir site
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4.6.2
         with:
           name: docs-site
           path: site
           if-no-files-found: error
 
-  web:
-    needs: docs
-    uses: ./.github/workflows/web.yml
-
   deploy:
-    needs: [docs, web]
-    # Deploy docs even if the web build failed; the previously published /web is kept in that case
+    needs: [docs]
     if: ${{ !cancelled() && needs.docs.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
         with:
           ref: gh-pages
           path: published-site
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4.3.0
         with:
           name: docs-site
           path: site
-      - uses: actions/download-artifact@v4
-        if: needs.web.result == 'success'
-        with:
-          name: web-game
-          path: game-build
-      - name: Update docs and, if built, web
+      - name: Update docs
         working-directory: published-site
         run: |
           rsync -a --delete --exclude=/web --exclude=/.git ../site/ ./
-          if [ "${{ needs.web.result }}" = "success" ]; then
-            mkdir -p web
-            rsync -a --delete ../game-build/ web/
-          fi
           touch .nojekyll
           git add -A
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Deploy docs and web build"
+          git commit -m "Deploy docs"
           git push origin gh-pages

@@ -111,4 +111,51 @@ class Stage14Tests {
         val prompt = ChatPromptBuilder.systemPrompt(profile, NegotiationFacts.build(f.manager, "Denmark", "Byzantium"))
         Assert.assertTrue(prompt.contains("Never sound like a modern chatbot"))
     }
+
+    @Test
+    fun `ReplyCleaner rejects leaked meta-analysis and third-person self-narration`() {
+        val metaLeak = "The user is using an informal and rude term. I need to remain in character as Nebuchadnezzar II, prioritizing reason and diplomacy. 1. Analyze the input: Theodora used whaa."
+        Assert.assertNull("Meta-analysis leak must be rejected", ReplyCleaner.clean(metaLeak, "Nebuchadnezzar II"))
+
+        val thirdPerson = "Elizabeth looks at you coldly and replies that England will not yield."
+        Assert.assertNull("Third-person self-narration must be rejected", ReplyCleaner.clean(thirdPerson, "Elizabeth"))
+
+        val validFirstPerson = "I have heard your terms, and England will weigh them carefully."
+        Assert.assertEquals(validFirstPerson, ReplyCleaner.clean(validFirstPerson, "Elizabeth"))
+    }
+
+    @Test
+    fun `systemPrompt enforces first-person speech without third-person narration`() {
+        val f = Fixture()
+        val profile = LeaderProfile(
+            leaderName = "Elizabeth",
+            nationName = "England",
+            traits = listOf("diplomatic"),
+            relationship = "Neutral",
+            atWar = false,
+            giftCredit = 0,
+            strength = "about equal to yours"
+        )
+        val prompt = ChatPromptBuilder.systemPrompt(profile, NegotiationFacts.build(f.manager, "England", "Byzantium"))
+        Assert.assertTrue(prompt.contains("ALWAYS speak directly in the first person"))
+    }
+
+    @Test
+    fun `LlmSettings persists selected model across reloads`() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("unciv-llm-settings-test").toFile()
+        val prevDir = com.unciv.logic.negotiation.PlatformLlm.modelsDirectory
+        val prevOverride = com.unciv.logic.negotiation.LlmSettings.modelOverride
+        try {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = tmpDir
+            com.unciv.logic.negotiation.LlmSettings.selectModel("qwen2.5:1.5b")
+            val settingsFile = java.io.File(tmpDir, "llm-settings.properties")
+            Assert.assertTrue("llm-settings.properties should be written", settingsFile.isFile)
+            Assert.assertTrue(settingsFile.readText().contains("qwen2.5"))
+            Assert.assertEquals("qwen2.5:1.5b", com.unciv.logic.negotiation.LlmSettings.current().model)
+        } finally {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = prevDir
+            com.unciv.logic.negotiation.LlmSettings.modelOverride = prevOverride
+            tmpDir.deleteRecursively()
+        }
+    }
 }

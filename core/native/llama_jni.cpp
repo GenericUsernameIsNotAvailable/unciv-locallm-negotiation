@@ -1,11 +1,13 @@
 // High-speed JNI bridge connecting JniLlamaCppBridge.kt to llama.cpp on Android (arm64-v8a), iOS (arm64), and Desktop.
-// v1.2.0:
-// 1. Persistent llama_context across turns (zero 150 MB reallocation per message) + 6-thread big-core pool
-// 2. Clean KV memory reset per call (prevents ISWA sliding-window position corruption on Gemma 4 & cross-leader context bleed)
-// 3. Built-in Gemma 4 thought-channel stripping (<|channel>thought...<channel|>) and accurate stop markers
-// 4. Repeat penalty to prevent generic/looping phrasing on 1.5B-2B models
+// v1.4.0:
+// 1. Persistent llama_context across turns + 6-thread big-core pool
+// 2. Sampler-level -INFINITY logit bias on <|channel> and <think> when thinking is disabled (stops Gemma 4 burning tokens on hidden reasoning)
+// 3. Safe KV prefix reuse on non-iSWA models (Qwen 2.5) via llama_memory_seq_rm, with clean full reset on Gemma 4 iSWA
+// 4. UTF-8-safe live token streaming back to Kotlin via TokenSink.onToken(String)
 #include <jni.h>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,6 +18,7 @@ struct UncivLlamaHolder {
     llama_context* ctx = nullptr;
     int contextSize = 2048;
     int nThreads = 6;
+    std::vector<llama_token> cachedTokens;
 };
 
 static int computeOptimalThreads() {
@@ -49,7 +52,6 @@ static bool hasStopMarker(const std::string& out, size_t& cutPos) {
 
 static std::string stripChannelBlocks(const std::string& raw) {
     std::string s = raw;
-    // Strip complete <|channel>...<channel|> blocks
     while (true) {
         size_t start = s.find("<|channel>");
         if (start == std::string::npos) break;
@@ -57,17 +59,237 @@ static std::string stripChannelBlocks(const std::string& raw) {
         if (end != std::string::npos) {
             s.erase(start, (end + 10) - start);
         } else {
-            // Unclosed channel block
             s.erase(start);
             break;
         }
     }
-    // Strip stray <channel|> if present at start
     size_t strayEnd = s.find("<channel|>");
     if (strayEnd != std::string::npos) {
         s.erase(0, strayEnd + 10);
     }
     return s;
+}
+
+// Extracts the longest valid UTF-8 prefix from `pending` (keeping incomplete trailing bytes for the next token).
+// Prevents Android ART CheckJNI crashes from passing split multi-byte UTF-8 pieces to NewStringUTF.
+static std::string extractValidUtf8Prefix(std::string& pending) {
+    size_t i = 0;
+    const size_t n = pending.size();
+    std::string valid;
+    valid.reserve(n);
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(pending[i]);
+        if (c < 0x80) {
+            if (c != 0) valid.push_back(static_cast<char>(c));
+            i += 1;
+        } else if ((c & 0xE0) == 0xC0) {
+            if (i + 2 > n) break;
+            unsigned char c1 = static_cast<unsigned char>(pending[i + 1]);
+            if ((c1 & 0xC0) == 0x80) {
+                valid.append(pending, i, 2);
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if ((c & 0xF0) == 0xE0) {
+            if (i + 3 > n) break;
+            unsigned char c1 = static_cast<unsigned char>(pending[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(pending[i + 2]);
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80) {
+                valid.append(pending, i, 3);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if ((c & 0xF8) == 0xF0) {
+            if (i + 4 > n) break;
+            unsigned char c1 = static_cast<unsigned char>(pending[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(pending[i + 2]);
+            unsigned char c3 = static_cast<unsigned char>(pending[i + 3]);
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80) {
+                valid.append(pending, i, 4);
+                i += 4;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    pending.erase(0, i);
+    return valid;
+}
+
+static std::string sanitizeUtf8(const std::string& input) {
+    std::string copy = input;
+    return extractValidUtf8Prefix(copy);
+}
+
+static jstring generateInternal(
+    JNIEnv* env,
+    jlong handle,
+    jstring promptJ,
+    jint maxTokens,
+    jfloat temperature,
+    jboolean suppressThoughtChannel,
+    jboolean allowPrefixReuse,
+    jobject streamSink
+) {
+    auto* holder = reinterpret_cast<UncivLlamaHolder*>(handle);
+    if (!holder || !holder->model || !holder->ctx) return env->NewStringUTF("");
+
+    const char* promptChars = env->GetStringUTFChars(promptJ, nullptr);
+    std::string prompt(promptChars);
+    env->ReleaseStringUTFChars(promptJ, promptChars);
+
+    const llama_vocab* vocab = llama_model_get_vocab(holder->model);
+    const int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), nullptr, 0, true, true);
+    if (n_prompt <= 0) return env->NewStringUTF("");
+
+    std::vector<llama_token> tokens(n_prompt);
+    if (llama_tokenize(vocab, prompt.c_str(), prompt.size(), tokens.data(), tokens.size(), true, true) < 0) {
+        return env->NewStringUTF("");
+    }
+
+    const int tokenCap = (maxTokens > 0 && maxTokens <= 240) ? maxTokens : 160;
+    if (static_cast<int>(tokens.size()) + tokenCap + 16 > holder->contextSize) {
+        int maxPromptTokens = std::max(128, holder->contextSize - tokenCap - 16);
+        if (static_cast<int>(tokens.size()) > maxPromptTokens) {
+            tokens.resize(maxPromptTokens);
+        }
+    }
+
+    llama_context* ctx = holder->ctx;
+    llama_memory_t mem = llama_get_memory(ctx);
+
+    size_t commonPrefix = 0;
+    if (allowPrefixReuse && !holder->cachedTokens.empty()) {
+        const size_t limit = std::min(holder->cachedTokens.size(), tokens.size());
+        while (commonPrefix < limit && holder->cachedTokens[commonPrefix] == tokens[commonPrefix]) {
+            ++commonPrefix;
+        }
+        // Keep at least 1 token to decode so logits for the final prompt position are always freshly computed
+        if (commonPrefix == tokens.size() && commonPrefix > 0) {
+            --commonPrefix;
+        }
+    }
+
+    if (commonPrefix > 0) {
+        bool removed = llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(commonPrefix), -1);
+        if (!removed) {
+            llama_memory_clear(mem, true);
+            holder->cachedTokens.clear();
+            commonPrefix = 0;
+        }
+    } else {
+        llama_memory_clear(mem, true);
+        holder->cachedTokens.clear();
+    }
+
+    const int32_t suffixLen = static_cast<int32_t>(tokens.size() - commonPrefix);
+    llama_batch promptBatch = llama_batch_get_one(tokens.data() + commonPrefix, suffixLen);
+    if (llama_decode(ctx, promptBatch) != 0) {
+        // Fallback: clear memory and decode full prompt once
+        llama_memory_clear(mem, true);
+        holder->cachedTokens.clear();
+        llama_batch fullBatch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
+        if (llama_decode(ctx, fullBatch) != 0) {
+            return env->NewStringUTF("");
+        }
+    }
+
+    if (allowPrefixReuse) {
+        holder->cachedTokens = tokens;
+    }
+
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler* smpl = llama_sampler_chain_init(sparams);
+
+    std::vector<llama_logit_bias> biases;
+    if (suppressThoughtChannel) {
+        static const char* thoughtTokens[] = { "<|channel>", "<think>", nullptr };
+        for (int t = 0; thoughtTokens[t] != nullptr; ++t) {
+            llama_token tokBuf[8];
+            int n = llama_tokenize(vocab, thoughtTokens[t], std::strlen(thoughtTokens[t]), tokBuf, 8, false, true);
+            if (n == 1) {
+                biases.push_back(llama_logit_bias{ tokBuf[0], -INFINITY });
+            }
+        }
+    }
+    if (!biases.empty()) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_logit_bias(
+            llama_vocab_n_tokens(vocab),
+            static_cast<int32_t>(biases.size()),
+            biases.data()
+        ));
+    }
+
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.12f, 0.0f, 0.0f));
+    if (temperature <= 0.05f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.92f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+
+    jmethodID onTokenMethod = nullptr;
+    if (streamSink != nullptr) {
+        jclass sinkClass = env->GetObjectClass(streamSink);
+        if (sinkClass != nullptr) {
+            onTokenMethod = env->GetMethodID(sinkClass, "onToken", "(Ljava/lang/String;)V");
+            env->DeleteLocalRef(sinkClass);
+        }
+    }
+
+    std::string out;
+    out.reserve(512);
+    std::string pendingUtf8;
+    pendingUtf8.reserve(64);
+
+    for (int i = 0; i < tokenCap; ++i) {
+        llama_token id = llama_sampler_sample(smpl, ctx, -1);
+        if (llama_vocab_is_eog(vocab, id)) break;
+
+        char buf[256];
+        int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
+        if (n > 0) {
+            out.append(buf, n);
+            if (onTokenMethod != nullptr) {
+                pendingUtf8.append(buf, n);
+                std::string chunk = extractValidUtf8Prefix(pendingUtf8);
+                if (!chunk.empty() && chunk.find('<') == std::string::npos) {
+                    jstring chunkJ = env->NewStringUTF(chunk.c_str());
+                    if (chunkJ != nullptr) {
+                        env->CallVoidMethod(streamSink, onTokenMethod, chunkJ);
+                        env->DeleteLocalRef(chunkJ);
+                    }
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        onTokenMethod = nullptr;
+                    }
+                }
+            }
+        }
+
+        size_t cutPos = std::string::npos;
+        if (hasStopMarker(out, cutPos)) {
+            out.erase(cutPos);
+            break;
+        }
+
+        if (allowPrefixReuse) {
+            holder->cachedTokens.push_back(id);
+        }
+
+        llama_batch nextBatch = llama_batch_get_one(&id, 1);
+        if (llama_decode(ctx, nextBatch) != 0) break;
+    }
+
+    llama_sampler_free(smpl);
+    std::string cleaned = sanitizeUtf8(stripChannelBlocks(out));
+    return env->NewStringUTF(cleaned.c_str());
 }
 
 extern "C" {
@@ -80,7 +302,6 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
     const char* path = env->GetStringUTFChars(modelPathJ, nullptr);
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = gpuLayers;
-    // mmap enabled by default
     llama_model* model = llama_model_load_from_file(path, mparams);
     env->ReleaseStringUTFChars(modelPathJ, path);
     if (!model) return 0;
@@ -100,7 +321,7 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
         llama_model_free(model);
         return 0;
     }
-    return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, threads});
+    return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, threads, {}});
 }
 
 JNIEXPORT void JNICALL
@@ -118,76 +339,22 @@ JNIEXPORT jstring JNICALL
 Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeGenerate(
     JNIEnv* env, jclass, jlong handle, jstring promptJ, jint maxTokens, jfloat temperature
 ) {
-    auto* holder = reinterpret_cast<UncivLlamaHolder*>(handle);
-    if (!holder || !holder->model || !holder->ctx) return env->NewStringUTF("");
+    return generateInternal(env, handle, promptJ, maxTokens, temperature, JNI_TRUE, JNI_FALSE, nullptr);
+}
 
-    const char* promptChars = env->GetStringUTFChars(promptJ, nullptr);
-    std::string prompt(promptChars);
-    env->ReleaseStringUTFChars(promptJ, promptChars);
-
-    const llama_vocab* vocab = llama_model_get_vocab(holder->model);
-    const int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), nullptr, 0, true, true);
-    if (n_prompt <= 0) return env->NewStringUTF("");
-
-    std::vector<llama_token> tokens(n_prompt);
-    if (llama_tokenize(vocab, prompt.c_str(), prompt.size(), tokens.data(), tokens.size(), true, true) < 0) {
-        return env->NewStringUTF("");
-    }
-
-    // Truncate from the middle/front if prompt ever approaches context limit
-    const int tokenCap = (maxTokens > 0 && maxTokens <= 200) ? maxTokens : 140;
-    if (static_cast<int>(tokens.size()) + tokenCap + 16 > holder->contextSize) {
-        int maxPromptTokens = std::max(128, holder->contextSize - tokenCap - 16);
-        if (static_cast<int>(tokens.size()) > maxPromptTokens) {
-            tokens.resize(maxPromptTokens);
-        }
-    }
-
-    llama_context* ctx = holder->ctx;
-    llama_memory_t mem = llama_get_memory(ctx);
-    llama_memory_clear(mem, true);
-
-    llama_batch fullBatch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(ctx, fullBatch) != 0) {
-        return env->NewStringUTF("");
-    }
-
-    auto sparams = llama_sampler_chain_default_params();
-    llama_sampler* smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.12f, 0.0f, 0.0f));
-    if (temperature <= 0.05f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-    } else {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.92f, 1));
-        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
-        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-    }
-
-    std::string out;
-    out.reserve(512);
-
-    for (int i = 0; i < tokenCap; ++i) {
-        llama_token id = llama_sampler_sample(smpl, ctx, -1);
-        if (llama_vocab_is_eog(vocab, id)) break;
-
-        char buf[256];
-        int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
-        if (n > 0) out.append(buf, n);
-
-        size_t cutPos = std::string::npos;
-        if (hasStopMarker(out, cutPos)) {
-            out.erase(cutPos);
-            break;
-        }
-
-        llama_batch nextBatch = llama_batch_get_one(&id, 1);
-        if (llama_decode(ctx, nextBatch) != 0) break;
-    }
-
-    llama_sampler_free(smpl);
-    std::string cleaned = stripChannelBlocks(out);
-    return env->NewStringUTF(cleaned.c_str());
+JNIEXPORT jstring JNICALL
+Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeGenerateStream(
+    JNIEnv* env,
+    jclass,
+    jlong handle,
+    jstring promptJ,
+    jint maxTokens,
+    jfloat temperature,
+    jboolean suppressThoughtChannel,
+    jboolean allowPrefixReuse,
+    jobject streamSink
+) {
+    return generateInternal(env, handle, promptJ, maxTokens, temperature, suppressThoughtChannel, allowPrefixReuse, streamSink);
 }
 
 } // extern "C"

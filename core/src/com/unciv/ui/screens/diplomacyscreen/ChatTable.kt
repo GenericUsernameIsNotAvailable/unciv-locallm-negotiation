@@ -39,8 +39,8 @@ import com.unciv.utils.withGLContext
 
 /**
  * A text conversation with an AI leader, shown on the right side of the diplomacy screen.
- * Supports both binding Commitment Deal cards and Classic Trade cards synced directly with [TradeTable],
- * and dynamically shifts and resizes above the mobile soft keyboard via [UncivStage.VisibleAreaChanged].
+ * Supports binding Commitment Deal cards, Classic Trade cards synced with [TradeTable],
+ * live token streaming, hybrid Civ 5 quick-prompt chips, and dynamic mobile keyboard layout.
  */
 internal class ChatTable(
     private val diplomacyScreen: DiplomacyScreen,
@@ -63,12 +63,18 @@ internal class ChatTable(
     private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14)
     private val titleLabel: Label = "Talking with [$leaderName]".toLabel(fontSize = 24)
     private val dealCardWrapper = Table()
-    private val input = UncivTextField("Say something or propose a deal")
+    private val quickPromptsTable = Table().apply { defaults().pad(2f, 3f, 2f, 3f) }
+    private val quickPromptsScroll = ScrollPane(quickPromptsTable, BaseScreen.skin).apply {
+        setFadeScrollBars(true)
+        setScrollingDisabled(false, true)
+    }
+    private val input = UncivTextField("Say something or pick a prompt above")
     private val sendButton = "Send".toTextButton()
     private val bottomRow = Table().apply { defaults().pad(5f) }
 
     private val modelLabelCell: Cell<Label>
     private val scrollPaneCell: Cell<ScrollPane>
+    private val quickPromptsCell: Cell<ScrollPane>
     private val bottomRowCell: Cell<Table>
 
     private val events = EventBus.EventReceiver()
@@ -77,6 +83,7 @@ internal class ChatTable(
             ?: Rectangle(0f, 0f, diplomacyScreen.stage.width.takeIf { it > 0f } ?: 800f, diplomacyScreen.stage.height.takeIf { it > 0f } ?: 600f)
 
     private var waitingForReply = false
+    private var streamingLineLabel: Label? = null
     private var pendingDeal: DealDraft? = null
     private var pendingClassicTrade: Trade? = null
     private var pendingClassicAccepted: Boolean = false
@@ -93,8 +100,11 @@ internal class ChatTable(
         scrollPaneCell = add(scrollPane).colspan(2).width(chatWidth).minHeight(MIN_SCROLL_HEIGHT).expandY().fillY().padTop(5f)
         row()
         add(dealCardWrapper).colspan(2).width(chatWidth).padTop(4f).row()
-        add(input).width(chatWidth - SEND_BUTTON_WIDTH - 10f).padTop(5f)
-        add(sendButton).width(SEND_BUTTON_WIDTH).padLeft(10f).padTop(5f).row()
+        rebuildQuickPrompts()
+        quickPromptsCell = add(quickPromptsScroll).colspan(2).width(chatWidth).height(QUICK_PROMPTS_HEIGHT).padTop(4f)
+        row()
+        add(input).width(chatWidth - SEND_BUTTON_WIDTH - 10f).padTop(4f)
+        add(sendButton).width(SEND_BUTTON_WIDTH).padLeft(10f).padTop(4f).row()
 
         bottomRow.add("Back".toTextButton().apply {
             onClick { diplomacyScreen.updateRightSide(aiCiv) }
@@ -141,6 +151,46 @@ internal class ChatTable(
         }
     }
 
+    /** Builds context-aware Civ 5 style diplomatic prompt chips that fill the input box for instant send or editing. */
+    private fun rebuildQuickPrompts() {
+        quickPromptsTable.clear()
+        val atWar = humanCiv.isAtWarWith(aiCiv)
+        val firstRival = humanCiv.getKnownCivs()
+            .firstOrNull { it.isMajorCiv && !it.isDefeated() && it != aiCiv && it != humanCiv }
+            ?.civName
+
+        val prompts = buildList<Pair<String, String>> {
+            if (atWar) {
+                add("Make Peace" to "Let us make peace.")
+                add("Peace + Gold" to "Give me 100 gold for peace.")
+                add("Demand Surrender" to "Your forces are beaten. Will you agree to peace?")
+            } else {
+                add("Non-Aggression" to "Let us sign a Non-Aggression Pact for 20 turns.")
+                add("Offer Trade" to "I offer 100 gold for one of your luxury resources.")
+                add("Open Borders" to "Shall we agree to Open Borders?")
+                add("Border Warning" to "Stop settling cities near my borders.")
+                if (firstRival != null) {
+                    add("Ask: $firstRival" to "What do you think of $firstRival?")
+                    add("Joint War" to "Will you join me in war against $firstRival?")
+                }
+            }
+        }
+
+        for ((label, template) in prompts) {
+            val chip = label.toTextButton().apply {
+                pad(4f, 8f, 4f, 8f)
+                onClick {
+                    if (!waitingForReply && !input.isDisabled) {
+                        input.text = template
+                        input.cursorPosition = template.length
+                        diplomacyScreen.stage.keyboardFocus = input
+                    }
+                }
+            }
+            quickPromptsTable.add(chip)
+        }
+    }
+
     private fun applyVisibleArea(visibleArea: Rectangle) {
         lastVisibleArea = Rectangle(visibleArea)
         val stageHeight = diplomacyScreen.stage.height.takeIf { it > 0f } ?: 600f
@@ -156,6 +206,13 @@ internal class ChatTable(
             modelLabelCell.height(0f).padBottom(0f)
         } else {
             modelLabelCell.height(Value.prefHeight).padBottom(5f)
+        }
+
+        quickPromptsScroll.isVisible = !keyboardOpen
+        if (keyboardOpen) {
+            quickPromptsCell.height(0f).padTop(0f)
+        } else {
+            quickPromptsCell.height(QUICK_PROMPTS_HEIGHT).padTop(4f)
         }
 
         bottomRow.isVisible = !keyboardOpen
@@ -201,6 +258,7 @@ internal class ChatTable(
         refresh()
 
         val semCtx = negotiation.captureSemanticContext(aiCiv, humanCiv, text)
+        var lastStreamUiUpdateMs = 0L
 
         Concurrency.run("Leader chat") {
             var prepared: PreparedChatTurn? = null
@@ -216,13 +274,26 @@ internal class ChatTable(
                     facts = p.facts,
                     toneNote = p.tone.promptNote,
                     proposalDirective = p.directive,
-                    proposalAccepted = p.allowsAgreement
+                    proposalAccepted = p.allowsAgreement,
+                    onStreamText = { partial ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastStreamUiUpdateMs >= STREAM_UI_THROTTLE_MS) {
+                            lastStreamUiUpdateMs = now
+                            launchOnGLThread {
+                                if (waitingForReply) {
+                                    streamingLineLabel?.setText("$leaderName: $partial")
+                                    scrollToEnd()
+                                }
+                            }
+                        }
+                    }
                 )
             } catch (e: Throwable) {
                 reply = ChatSession.Reply.Failed("Chat error: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 launchOnGLThread {
                     waitingForReply = false
+                    streamingLineLabel = null
                     val p = prepared
                     if (p != null) {
                         describeToneConsequence(p.tone, p.denouncedNow)?.let { latestTurnNotices += it }
@@ -230,6 +301,7 @@ internal class ChatTable(
                     }
                     diplomacyScreen.updateLeftSideTable(aiCiv)
                     negotiation.saveChatData()
+                    rebuildQuickPrompts()
 
                     if (p?.tone?.walkedOut == true || negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) {
                         lockAudienceForTurn()
@@ -256,13 +328,16 @@ internal class ChatTable(
 
     private fun refresh(failure: String? = null) {
         transcriptTable.clear()
+        streamingLineLabel = null
         for (message in session.messages) {
             addLine(if (message.fromPlayer) "You" else leaderName, message.text, message.fromPlayer)
         }
         for (notice in latestTurnNotices) {
             addLine("", notice, fromPlayer = false, color = Color.GOLD)
         }
-        if (waitingForReply) addLine(leaderName, "…", false)
+        if (waitingForReply) {
+            streamingLineLabel = addLine(leaderName, "…", false)
+        }
         if (failure != null) addLine("", "($failure)", false, Color.GRAY)
         rebuildDealCard()
         applyVisibleArea(lastVisibleArea)
@@ -391,10 +466,22 @@ internal class ChatTable(
 
         for (spec in MobileModelSpec.CATALOG) {
             val downloaded = LlmSettings.modelManager.isDownloaded(spec)
-            val selectBtn = "Use ${spec.ollamaTag}".toTextButton().apply {
+            val isSelected = LlmSettings.current().model.equals(spec.ollamaTag, ignoreCase = true) ||
+                LlmSettings.current().model.equals(spec.id, ignoreCase = true)
+            val selectLabel = if (isSelected) "Selected (${spec.ollamaTag})" else "Use ${spec.ollamaTag}"
+            val selectBtn = selectLabel.toTextButton().apply {
+                if (isSelected) disable()
                 onClick {
-                    LlmSettings.modelOverride = spec.ollamaTag
+                    LlmSettings.selectModel(spec.ollamaTag)
                     modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
+                    if (downloaded) {
+                        Concurrency.run("Warmup selected LLM") {
+                            LlmSettings.warmUpBackgroundModel()
+                            launchOnGLThread {
+                                modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
+                            }
+                        }
+                    }
                     popup.close()
                 }
             }
@@ -409,6 +496,7 @@ internal class ChatTable(
                             LlmSettings.modelManager.download(spec) { doneMb, totalMb ->
                                 launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
                             }
+                            LlmSettings.selectModel(spec.ollamaTag)
                             launchOnGLThread {
                                 setText("Downloaded (${spec.approxSizeMb} MB)")
                                 modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
@@ -438,11 +526,12 @@ internal class ChatTable(
         scrollPane.updateVisualScroll()
     }
 
-    private fun addLine(speaker: String, text: String, fromPlayer: Boolean, color: Color = if (fromPlayer) Color.SKY else Color.WHITE) {
+    private fun addLine(speaker: String, text: String, fromPlayer: Boolean, color: Color = if (fromPlayer) Color.SKY else Color.WHITE): Label {
         val line = (if (speaker.isEmpty()) text else "$speaker: $text").toLabel(fontColor = color)
         line.wrap = true
         line.setAlignment(Align.left)
         transcriptTable.add(line).width(chatWidth - 30f).row()
+        return line
     }
 
     companion object {
@@ -451,9 +540,11 @@ internal class ChatTable(
         private const val SEND_BUTTON_WIDTH = 100f
         private const val DEFAULT_PAD = 10f
         private const val MIN_SCROLL_HEIGHT = 60f
+        private const val QUICK_PROMPTS_HEIGHT = 44f
+        private const val STREAM_UI_THROTTLE_MS = 60L
         private const val KEYBOARD_OPEN_THRESHOLD = 40f
         private const val KEYBOARD_OPEN_CHROME_HEIGHT = 110f
-        private const val NORMAL_CHROME_HEIGHT = 215f
+        private const val NORMAL_CHROME_HEIGHT = 260f
         private const val DEAL_CARD_ESTIMATED_HEIGHT = 115f
     }
 }

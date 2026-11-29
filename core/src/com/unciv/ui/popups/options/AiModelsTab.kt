@@ -45,7 +45,7 @@ internal class AiModelsTab(
             val selectBtn = selectLabel.toTextButton().apply {
                 if (isSelected) disable()
                 onClick {
-                    LlmSettings.modelOverride = spec.ollamaTag
+                    LlmSettings.selectModel(spec.ollamaTag)
                     if (isDownloaded) {
                         Concurrency.run("Preload selected LLM") {
                             LlmSettings.warmUpBackgroundModel()
@@ -68,7 +68,7 @@ internal class AiModelsTab(
                             LlmSettings.modelManager.download(spec) { doneMb, totalMb ->
                                 launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
                             }
-                            LlmSettings.modelOverride = spec.ollamaTag
+                            LlmSettings.selectModel(spec.ollamaTag)
                             launchOnGLThread { rebuildContent() }
                         } catch (e: Exception) {
                             launchOnGLThread {

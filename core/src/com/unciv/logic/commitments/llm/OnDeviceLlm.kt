@@ -642,7 +642,13 @@ object JniLlamaCppBridge : NativeLlmBridge {
         val h = modelHandle
         if (h == 0L || !libraryLinked) throw LlmException("On-device GGUF model is not loaded.")
         val prompt = buildChatMlPrompt(request)
-        val out = nativeGenerate(h, prompt, request.maxTokens, request.temperature)
+        val lower = activeModelPath.lowercase(Locale.ROOT)
+        val isGemma4 = lower.contains("gemma-4") || lower.contains("gemma4")
+        val suppressThought = request.reasoningEffort == null || request.reasoningEffort.equals("none", ignoreCase = true)
+        // Reuse KV prefix on standard full-attention caches (e.g. Qwen 2.5); keep full clear on Gemma 4 iSWA caches.
+        val allowPrefixReuse = !isGemma4
+        val sink = LlmStreamContext.currentSink()
+        val out = nativeGenerateStream(h, prompt, request.maxTokens, request.temperature, suppressThought, allowPrefixReuse, sink)
         return LlmResponse(out)
     }
 
@@ -691,4 +697,35 @@ object JniLlamaCppBridge : NativeLlmBridge {
     @JvmStatic private external fun nativeLoadModel(modelPath: String, contextSize: Int, gpuLayers: Int): Long
     @JvmStatic private external fun nativeFreeModel(handle: Long)
     @JvmStatic private external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int, temperature: Float): String
+    @JvmStatic private external fun nativeGenerateStream(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        suppressThoughtChannel: Boolean,
+        allowPrefixReuse: Boolean,
+        streamSink: LlmTokenSink?
+    ): String
+}
+
+/** Callback invoked from native `llama_jni.cpp` as each valid UTF-8 token chunk is decoded. */
+interface LlmTokenSink {
+    fun onToken(chunk: String)
+}
+
+/** Thread-local binding so [ChatSession] can receive live tokens without changing [LlmBackend] signatures. */
+object LlmStreamContext {
+    private val activeSink = ThreadLocal<LlmTokenSink?>()
+
+    fun currentSink(): LlmTokenSink? = activeSink.get()
+
+    fun <T> withSink(sink: LlmTokenSink?, block: () -> T): T {
+        val prev = activeSink.get()
+        activeSink.set(sink)
+        return try {
+            block()
+        } finally {
+            activeSink.set(prev)
+        }
+    }
 }

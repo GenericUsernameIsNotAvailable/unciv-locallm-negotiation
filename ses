@@ -1,0 +1,84 @@
+[1mdiff --git a/core/src/com/unciv/logic/commitments/llm/LeaderChat.kt b/core/src/com/unciv/logic/commitments/llm/LeaderChat.kt[m
+[1mindex 682a42331..b7c52cc16 100644[m
+[1m--- a/core/src/com/unciv/logic/commitments/llm/LeaderChat.kt[m
+[1m+++ b/core/src/com/unciv/logic/commitments/llm/LeaderChat.kt[m
+[36m@@ -195,6 +195,7 @@[m [mobject ChatPromptBuilder {[m
+         if (proposalDirective.isNotBlank()) appendLine(proposalDirective)[m
+         appendLine("How to speak:")[m
+         appendLine("- Speak only in words, in your own voice, in two to three complete, natural sentences. No actions, descriptions or text in brackets.")[m
+[32m+[m[32m        appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Never refer to yourself in the third person, never mention 'the user' or 'the player', and never output reasoning, numbered analysis, or planning.")[m
+         appendLine("- Stay deeply in character as ${profile.leaderName} of ${profile.nationName}: speak like a vivid historical ruler shaped by your character and feelings. Never sound like a modern chatbot or corporate diplomat (never say 'It is true that...', 'cooperation could be a solution', 'in the best interest of our nations', or 'I understand your concern').")[m
+         appendLine("- Write numbers above 20 as digits (e.g. 272, 350, 993) rather than spelling them out in words.")[m
+         appendLine("- Answer what the player has just said and engage with their point so the conversation flows naturally. Do not greet again unless they greeted you.")[m
+[36m@@ -300,6 +301,11 @@[m [mobject ReplyCleaner {[m
+         """^(?:thinking\s+process|thought\s+process|reasoning|internal\s+monologue|analysis)\s*:.*""",[m
+         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)[m
+     )[m
+[32m+[m[32m    // Catch assistant meta-commentary leaked into dialogue ("The user is using...", "I need to remain in character...", "1. Analyze the input:").[m
+[32m+[m[32m    private val leakedMetaAnalysis = Regex([m
+[32m+[m[32m        """\b(?:the\s+user\s+(?:is|has|wants|asked|used|said)|user(?:'s)?\s+input|remain\s+in\s+character|stay\s+in\s+character|steer\s+the\s+conversation|my\s+persona|as\s+an\s+ai|analyze\s+the\s+input|1\.\s*(?:analyze|assess|evaluate|identify|determine|respond|draft))\b""",[m
+[32m+[m[32m        RegexOption.IGNORE_CASE[m
+[32m+[m[32m    )[m
+     private const val MAX_LENGTH = 400[m
+ [m
+     /** Tidies a raw model reply into plain spoken words; returns null if nothing usable is left. */[m
+[36m@@ -309,7 +315,14 @@[m [mobject ReplyCleaner {[m
+             .replace(gemmaChannel, " ")[m
+             .replace(strayControlTokens, " ")[m
+             .trim()[m
+[31m-        if (leakedThinkingPreamble.containsMatchIn(text)) {[m
+[32m+[m[32m        if (leakedThinkingPreamble.containsMatchIn(text) || leakedMetaAnalysis.containsMatchIn(text)) {[m
+[32m+[m[32m            return null[m
+[32m+[m[32m        }[m
+[32m+[m[32m        val thirdPersonSelf = Regex([m
+[32m+[m[32m            """^${Regex.escape(leaderName)}\s+(?:says|replies|responds|looks|nods|smiles|frowns|considers|turns|speaks|declares|pauses|thinks|sighs)\b""",[m
+[32m+[m[32m            RegexOption.IGNORE_CASE[m
+[32m+[m[32m        )[m
+[32m+[m[32m        if (thirdPersonSelf.containsMatchIn(text)) {[m
+             return null[m
+         }[m
+         text = text.replace(stageDirections, " ").replace(bracketed, " ").trim()[m
+[36m@@ -391,7 +404,8 @@[m [mclass ChatSession([m
+         facts: NegotiationFacts,[m
+         toneNote: String = "",[m
+         proposalDirective: String = "",[m
+[31m-        proposalAccepted: Boolean = false[m
+[32m+[m[32m        proposalAccepted: Boolean = false,[m
+[32m+[m[32m        onStreamText: ((String) -> Unit)? = null[m
+     ): Reply {[m
+         val snapshot = messages[m
+         val last = snapshot.lastOrNull()[m
+[36m@@ -422,8 +436,21 @@[m [mclass ChatSession([m
+         }[m
+         val checks = Checks(references, profile.sheet, allowedText, allowAgreement = proposalAccepted)[m
+ [m
+[32m+[m[32m        val streamSink = if (onStreamText != null) {[m
+[32m+[m[32m            val buffer = StringBuilder()[m
+[32m+[m[32m            object : LlmTokenSink {[m
+[32m+[m[32m                override fun onToken(chunk: String) {[m
+[32m+[m[32m                    buffer.append(chunk)[m
+[32m+[m[32m                    val preview = ReplyCleaner.clean(buffer.toString(), profile.leaderName)[m
+[32m+[m[32m                    if (!preview.isNullOrBlank()) {[m
+[32m+[m[32m                        onStreamText(preview)[m
+[32m+[m[32m                    }[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m[32m        } else null[m
+[32m+[m
+         try {[m
+[31m-            val first = generate(request, profile)[m
+[32m+[m[32m            val first = LlmStreamContext.withSink(streamSink) { generate(request, profile) }[m
+             val problem = checks.of(first)[m
+             var text: String? = first[m
+             var retried = false[m
+[36m@@ -548,8 +575,8 @@[m [mclass ChatSession([m
+         const val ECHO_REMINDER = "Your previous reply repeated your example lines or your own earlier words. " +[m
+             "Reply again in new words, answering exactly what the player just said."[m
+ [m
+[31m-        const val EMPTY_REMINDER = "Your previous output was empty or contained internal analysis instead of spoken dialogue. " +[m
+[31m-            "Output ONLY your direct spoken reply in character (2 to 3 natural sentences) with no thinking steps or preamble."[m
+[32m+[m[32m        const val EMPTY_REMINDER = "Your previous output was empty, spoke in third person, or contained internal analysis instead of spoken dialogue. " +[m
+[32m+[m[32m            "Speak directly in the FIRST PERSON (I, my, we) addressing the player as 'you' in 2 to 3 natural sentences, with no thinking steps or preamble."[m
+ [m
+         /** Neutral lines for when a model can only produce copies of its own words: better silence than a parrot. */[m
+         val PLAIN_REPLIES = listOf("Speak plainly.", "Go on.", "I am listening.")[m
