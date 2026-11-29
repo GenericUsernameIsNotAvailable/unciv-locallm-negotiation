@@ -109,7 +109,7 @@ class Stage14Tests {
             strength = "greater than yours"
         )
         val prompt = ChatPromptBuilder.systemPrompt(profile, NegotiationFacts.build(f.manager, "Denmark", "Byzantium"))
-        Assert.assertTrue(prompt.contains("Never sound like a modern chatbot"))
+        Assert.assertTrue(prompt.contains("Never use modern AI or corporate-diplomat"))
     }
 
     @Test
@@ -157,5 +157,59 @@ class Stage14Tests {
             com.unciv.logic.negotiation.LlmSettings.modelOverride = prevOverride
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `ChatSnapshotCodec persists diplomatic chronicle entries across save and load`() {
+        val saved = listOf(
+            SavedLeaderChat(
+                key = "England>Byzantium",
+                messages = listOf(ChatSession.Message(true, "So that escalated quickly.")),
+                lastProactiveTurn = 120,
+                chronicle = listOf(
+                    "Turn 115: You (England) declared war on Byzantium (breaking their prior Declaration of Friendship).",
+                    "Turn 122: You (England) and Byzantium signed a peace treaty after your war."
+                )
+            )
+        )
+        val encoded = ChatSnapshotCodec.encode(saved)
+        val decoded = ChatSnapshotCodec.decode(encoded)
+        Assert.assertEquals(1, decoded.size)
+        Assert.assertEquals(2, decoded.single().chronicle.size)
+        Assert.assertTrue(decoded.single().chronicle[0].contains("declared war"))
+        Assert.assertTrue(decoded.single().chronicle[1].contains("peace treaty"))
+    }
+
+    @Test
+    fun `ChatbotClicheGuard catches modern AI boilerplate while allowing regal historical prose`() {
+        val clicheReply = "Theodora, I appreciate your honesty. Let us focus on resolving our differences through diplomatic solutions and mutual respect."
+        Assert.assertTrue(com.unciv.logic.commitments.llm.ChatbotClicheGuard.hasCliche(clicheReply))
+
+        val regalReply = "We signed our truce barely five turns ago, Theodora, and the ashes of Korea are still warm. Do not mistake English courtesy for forgetfulness."
+        Assert.assertFalse(com.unciv.logic.commitments.llm.ChatbotClicheGuard.hasCliche(regalReply))
+    }
+
+    @Test
+    fun `systemPrompt includes shared history and situational speaking style`() {
+        val f = Fixture()
+        val profile = LeaderProfile(
+            leaderName = "Elizabeth",
+            nationName = "England",
+            traits = listOf("trader", "negotiator"),
+            relationship = "Competitor",
+            atWar = false,
+            giftCredit = 0,
+            strength = "smaller than yours",
+            history = listOf(
+                "Turn 142: You (England) declared war on Byzantium.",
+                "Turn 150: You (England) and Byzantium signed a peace treaty after your war."
+            ),
+            voiceStyle = "Speak in a way that is cool, formal, and sharp-tongued, keeping regal composure while making suspicion unmistakably clear."
+        )
+        val prompt = ChatPromptBuilder.systemPrompt(profile, NegotiationFacts.build(f.manager, "England", "Byzantium"))
+        Assert.assertTrue(prompt.contains("Shared history and recent world events"))
+        Assert.assertTrue(prompt.contains("Turn 142: You (England) declared war on Byzantium."))
+        Assert.assertTrue(prompt.contains("Your speaking style right now:"))
+        Assert.assertTrue(prompt.contains("regal composure"))
     }
 }

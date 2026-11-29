@@ -1,6 +1,7 @@
 package com.unciv.logic.negotiation
 
 import com.unciv.logic.civilization.Civilization
+import com.unciv.logic.civilization.diplomacy.DiplomacyFlags
 import com.unciv.logic.civilization.diplomacy.DiplomacyManager
 import com.unciv.logic.civilization.diplomacy.DiplomaticModifiers
 import com.unciv.logic.commitments.DealDraft
@@ -23,6 +24,7 @@ import com.unciv.logic.commitments.llm.OnDeviceModelManager
 import com.unciv.logic.commitments.llm.SwitchableBackend
 import java.io.File
 import com.unciv.models.ruleset.nation.Nation
+import com.unciv.models.ruleset.nation.Personality
 import com.unciv.models.ruleset.nation.PersonalityValue
 import com.unciv.models.translations.tr
 import com.unciv.ui.screens.victoryscreen.RankingType
@@ -35,7 +37,7 @@ internal object LeaderProfiles {
     private const val MAX_REASONS = 4
     private const val MAX_ENEMIES = 3
 
-    fun of(ai: Civilization, human: Civilization): LeaderProfile {
+    fun of(ai: Civilization, human: Civilization, recordedChronicle: List<String> = emptyList()): LeaderProfile {
         val personality = ai.getPersonality()
         val traits = PersonalityValue.entries
             .filter { personality[it] >= STRONG_TRAIT }
@@ -47,6 +49,14 @@ internal object LeaderProfiles {
         val diplomacy = ai.getDiplomacyManager(human)
         val relationship = diplomacy?.relationshipLevel()?.name ?: "Neutral"
         val atWar = ai.isAtWarWith(human)
+        val history = buildHistory(ai, human, diplomacy, recordedChronicle)
+        val hasRecentWarOrTension = atWar ||
+            (diplomacy?.turnsToPeaceTreaty() ?: 0) > 0 ||
+            diplomacy?.hasModifier(DiplomaticModifiers.DeclaredWarOnUs) == true ||
+            diplomacy?.hasModifier(DiplomaticModifiers.BetrayedDeclarationOfFriendship) == true ||
+            diplomacy?.hasModifier(DiplomaticModifiers.WarMongerer) == true ||
+            recordedChronicle.any { it.contains("declared war", ignoreCase = true) || it.contains("peace treaty", ignoreCase = true) }
+
         return LeaderProfile(
             leaderName = ai.nation.leaderName,
             nationName = ai.civName,
@@ -64,8 +74,127 @@ internal object LeaderProfiles {
             situation = LeaderProfile.describeSituation(atWar, enemiesKnownTo(ai, human)),
             sheet = NationSheets.of(ai, human),
             playerLeaderName = human.nation.leaderName.ifBlank { human.civName }.tr(hideIcons = true),
-            playerNationName = human.civName.tr(hideIcons = true)
+            playerNationName = human.civName.tr(hideIcons = true),
+            history = history,
+            voiceStyle = describeVoiceStyle(personality, relationship, atWar, hasRecentWarOrTension)
         )
+    }
+
+    /**
+     * Combines live-recorded diplomatic chronicle events with facts derived directly from current game state
+     * (active peace treaty cooldown, conquered cities held by the player, fallen civilizations), so even
+     * existing saves immediately give leaders concrete lore to react to.
+     */
+    private fun buildHistory(
+        ai: Civilization,
+        human: Civilization,
+        diplomacy: DiplomacyManager?,
+        recordedChronicle: List<String>
+    ): List<String> = buildList {
+        for (entry in recordedChronicle.takeLast(5)) {
+            add(entry)
+        }
+        val turnsToPeace = diplomacy?.turnsToPeaceTreaty() ?: 0
+        if (turnsToPeace > 0 && none { it.contains("peace treaty", ignoreCase = true) }) {
+            add("You and ${human.civName} recently fought a war and signed a peace treaty ($turnsToPeace turns remain on the truce).")
+        }
+        if (diplomacy?.hasFlag(DiplomacyFlags.DeclarationOfFriendship) == true) {
+            add("You and ${human.civName} currently share a public Declaration of Friendship.")
+        } else if (diplomacy?.hasFlag(DiplomacyFlags.DefensivePact) == true) {
+            add("You and ${human.civName} are bound by a Defensive Pact.")
+        }
+        val conqueredOriginNames = human.cities
+            .mapNotNull { it.foundingCivObject }
+            .filter { it != human && it.isMajorCiv }
+            .map { it.civName.tr(hideIcons = true) }
+            .distinct()
+            .take(4)
+        if (conqueredOriginNames.isNotEmpty()) {
+            add("${human.civName} holds conquered cities originally belonging to ${conqueredOriginNames.joinToString(", ")}.")
+        }
+        val fallenNations = ai.gameInfo.civilizations
+            .filter { it.isMajorCiv && it.isDefeated() && (ai.knows(it) || human.knows(it)) }
+            .map { it.civName.tr(hideIcons = true) }
+            .distinct()
+            .take(4)
+        if (fallenNations.isNotEmpty()) {
+            add("Fallen civilizations wiped from the map: ${fallenNations.joinToString(", ")}.")
+        }
+    }.distinct().take(6)
+
+    /**
+     * Translates Unciv's numeric [Personality] plus current relationship and recent tension into a distinct,
+     * character-faithful speaking style that shifts naturally with circumstances.
+     */
+    internal fun describeVoiceStyle(
+        personality: Personality,
+        relationship: String,
+        atWar: Boolean,
+        hasRecentWarOrTension: Boolean
+    ): String {
+        val isWarm = !atWar && (relationship == "Ally" || relationship == "Friend" || relationship == "Favorable")
+        val isHostile = atWar || relationship == "Enemy" || relationship == "Unforgivable"
+        val isAfraid = !atWar && relationship == "Afraid"
+
+        val persona = when {
+            personality[PersonalityValue.DeclareWar] >= 7f || personality[PersonalityValue.Aggressive] >= 7f ->
+                when {
+                    isHostile -> "fierce, proud, and taunting, speaking with the steel of a conqueror"
+                    isWarm -> "bold, commanding, and admiring of strength, speaking like a proud warlord to a worthy equal"
+                    isAfraid -> "tense and bristling, hiding unease behind pride"
+                    else -> "commanding, watchful, and testing the player's nerve"
+                }
+            personality[PersonalityValue.Commerce] >= 7f || personality[PersonalityValue.Gold] >= 7f || personality[PersonalityValue.Diplomacy] >= 7f ->
+                when {
+                    isHostile -> "haughty, icy, and cutting, wielding courtly disdain rather than crude insults"
+                    isWarm -> "gracious, courtly, and composed, with an eye for shared wealth and grand strategy"
+                    isAfraid -> "carefully poised and calculating, masking concern behind formal courtesy"
+                    hasRecentWarOrTension -> "cool, formal, and sharp-tongued, keeping regal composure while making suspicion unmistakably clear"
+                    else -> "refined, shrewd, and measured, speaking like a seasoned monarch or merchant prince"
+                }
+            personality[PersonalityValue.Faith] >= 7f ->
+                when {
+                    isHostile -> "solemn and condemning, judging the player's deeds with righteous disapproval"
+                    isWarm -> "serene, dignified, and warm, invoking fellowship and higher purpose"
+                    else -> "solemn, deliberate, and watchful of the player's moral conduct"
+                }
+            personality[PersonalityValue.Science] >= 7f ->
+                when {
+                    isHostile -> "dry, incisive, and quietly contemptuous of folly or aggression"
+                    isWarm -> "thoughtful, articulate, and intellectually engaged"
+                    else -> "calm, observant, and dryly sceptical, weighing facts over flattery"
+                }
+            personality[PersonalityValue.Culture] >= 7f ->
+                when {
+                    isHostile -> "aristocratic and disdainful, looking down on brute conquest as uncultured"
+                    isWarm -> "eloquent, appreciative, and proud of grand heritage"
+                    else -> "poised, expressive, and proud of your civilization's refinement"
+                }
+            personality[PersonalityValue.Loyal] >= 7f ->
+                when {
+                    isHostile || hasRecentWarOrTension -> "stung and reproachful, speaking with the weight of broken trust and hard-earned caution"
+                    isWarm -> "steadfast, sincere, and honourable, valuing kept word above cleverness"
+                    else -> "earnest, principled, and cautious until trust is earned"
+                }
+            personality[PersonalityValue.Loyal] <= 3f ->
+                when {
+                    isHostile -> "cynical, unsentimental, and dismissive of old promises"
+                    isWarm -> "charming and smooth, yet subtly self-interested"
+                    else -> "pragmatic, sly, and unsentimental, keeping every option open"
+                }
+            else ->
+                when {
+                    isHostile -> "stern, resentful, and unforgiving"
+                    isWarm -> "cordial, dignified, and open"
+                    isAfraid -> "guarded and wary of the player's power"
+                    else -> "dignified, watchful, and realistic"
+                }
+        }
+
+        val situationalNote = if (!atWar && hasRecentWarOrTension) {
+            " Because of recent war or tension between you, do not pretend everything is normal — let that history colour your words in keeping with your character."
+        } else ""
+        return "Speak in a way that is $persona.$situationalNote"
     }
 
     /**
@@ -296,7 +425,9 @@ internal object ChatStore {
     private val lastTradeDrafts = HashMap<String, ClassicTradeDraft>()
     private val pendingProactiveDeals = HashMap<String, TurnScopedDeal>()
     private val lastProactiveTurns = HashMap<String, Int>()
+    private val chronicles = HashMap<String, MutableList<String>>()
     private var lastGlobalProactiveTurn: Int = -1000
+    private const val MAX_CHRONICLE_ENTRIES = 8
 
     @Synchronized
     private fun syncGame(gameId: String, chatData: String, createSession: () -> ChatSession) {
@@ -308,6 +439,7 @@ internal object ChatStore {
             lastTradeDrafts.clear()
             pendingProactiveDeals.clear()
             lastProactiveTurns.clear()
+            chronicles.clear()
             lastGlobalProactiveTurn = -1000
         }
         if (chatData.isNotEmpty() && chatData != loadedData && sessions.isEmpty()) {
@@ -322,6 +454,9 @@ internal object ChatStore {
                 saved.lastProactiveTurn?.let { turn ->
                     lastProactiveTurns[saved.key] = turn
                     if (turn > lastGlobalProactiveTurn) lastGlobalProactiveTurn = turn
+                }
+                if (saved.chronicle.isNotEmpty()) {
+                    chronicles[saved.key] = saved.chronicle.toMutableList()
                 }
             }
         }
@@ -384,17 +519,33 @@ internal object ChatStore {
     fun lastGlobalProactiveTurn(): Int = lastGlobalProactiveTurn
 
     @Synchronized
+    fun recordChronicle(gameId: String, chatData: String, key: String, entry: String, createSession: () -> ChatSession) {
+        syncGame(gameId, chatData, createSession)
+        val list = chronicles.getOrPut(key) { ArrayList() }
+        if (list.lastOrNull() == entry) return
+        list.add(entry)
+        while (list.size > MAX_CHRONICLE_ENTRIES) list.removeAt(0)
+    }
+
+    @Synchronized
+    fun chronicleFor(gameId: String, chatData: String, key: String, createSession: () -> ChatSession): List<String> {
+        syncGame(gameId, chatData, createSession)
+        return chronicles[key]?.toList().orEmpty()
+    }
+
+    @Synchronized
     fun encodeCurrent(gameId: String): String {
         if (gameId != this.gameId) return ""
-        val keys = (sessions.keys + trackers.keys + lastProactiveTurns.keys).distinct()
+        val keys = (sessions.keys + trackers.keys + lastProactiveTurns.keys + chronicles.keys).distinct()
         val list = keys.mapNotNull { key ->
             val msgs = sessions[key]?.messages.orEmpty()
             val tracker = trackers[key]
             val (flat, asks) = tracker?.snapshotFlags() ?: (emptyList<Boolean>() to emptyList())
             val strikes = tracker?.hostileStrikes ?: 0
             val proTurn = lastProactiveTurns[key]
-            if (msgs.isEmpty() && flat.isEmpty() && asks.isEmpty() && strikes == 0 && proTurn == null) null
-            else SavedLeaderChat(key, msgs, flat, asks, strikes, proTurn)
+            val chron = chronicles[key]?.toList().orEmpty()
+            if (msgs.isEmpty() && flat.isEmpty() && asks.isEmpty() && strikes == 0 && proTurn == null && chron.isEmpty()) null
+            else SavedLeaderChat(key, msgs, flat, asks, strikes, proTurn, chron)
         }
         val encoded = ChatSnapshotCodec.encode(list)
         loadedData = encoded

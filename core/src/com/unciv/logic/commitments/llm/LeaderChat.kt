@@ -30,7 +30,11 @@ data class LeaderProfile(
     /** The human player's leader name (e.g. "Augustus Caesar"), when known. */
     val playerLeaderName: String = "",
     /** The human player's nation name (e.g. "Rome"), when known. */
-    val playerNationName: String = ""
+    val playerNationName: String = "",
+    /** Concrete shared history and world milestones (recent wars, peace treaties, broken pacts, fallen nations). */
+    val history: List<String> = emptyList(),
+    /** Personality- and relationship-driven speaking register for this leader right now. */
+    val voiceStyle: String = ""
 ) {
     companion object {
         /** Words for the ratio of two military strengths on the same scale, from the leader's point of view. */
@@ -169,6 +173,13 @@ object ChatPromptBuilder {
             appendLine("Your situation:")
             profile.situation.forEach { appendLine("- $it") }
         }
+        if (profile.history.isNotEmpty()) {
+            appendLine("Shared history and recent world events (you remember these vividly — draw on them naturally when relevant):")
+            profile.history.forEach { appendLine("- $it") }
+        }
+        if (profile.voiceStyle.isNotBlank()) {
+            appendLine("Your speaking style right now: ${profile.voiceStyle}")
+        }
         appendLine("Your nation's military is ${profile.strength}.")
         profile.sheet?.let { sheet ->
             val lines = SheetRenderer.render(sheet, playerText, recentPlayerTexts)
@@ -196,7 +207,7 @@ object ChatPromptBuilder {
         appendLine("How to speak:")
         appendLine("- Speak only in words, in your own voice, in two to three complete, natural sentences. No actions, descriptions or text in brackets.")
         appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Never refer to yourself in the third person, never mention 'the user' or 'the player', and never output reasoning, numbered analysis, or planning.")
-        appendLine("- Stay deeply in character as ${profile.leaderName} of ${profile.nationName}: speak like a vivid historical ruler shaped by your character and feelings. Never sound like a modern chatbot or corporate diplomat (never say 'It is true that...', 'cooperation could be a solution', 'in the best interest of our nations', or 'I understand your concern').")
+        appendLine("- Stay deeply in character as ${profile.leaderName} of ${profile.nationName}: let your specific personality and current feelings shape your tone, cadence, and choice of words. Never use modern AI or corporate-diplomat clichés (never say 'I appreciate your honesty', 'delicate balance of power', 'mutual respect', 'diplomatic solutions', 'resolving our differences', 'approach these matters with prudence', 'escalating tensions', 'enduring outcomes', 'in the best interest of our nations', or 'I understand your concern').")
         appendLine("- Write numbers above 20 as digits (e.g. 272, 350, 993) rather than spelling them out in words.")
         appendLine("- Answer what the player has just said and engage with their point so the conversation flows naturally. Do not greet again unless they greeted you.")
         appendLine("- Even if you are warlike or have little interest in trade, you are holding a diplomatic audience: weigh proposals pragmatically instead of shutting down the conversation with one-word dismissals.")
@@ -241,6 +252,31 @@ object EchoGuard {
         if (echoed.isEmpty()) return reply
         return reply.split(sentenceEnd).filterNot { it in echoed }.joinToString(" ").ifBlank { reply }
     }
+}
+
+/**
+ * Catches generic modern RLHF / corporate-diplomat boilerplate that breaks historical immersion
+ * (e.g. "I appreciate your honesty", "delicate balance of power", "resolving our differences through mutual respect").
+ */
+object ChatbotClicheGuard {
+    private val ignoreCase = RegexOption.IGNORE_CASE
+    private val patterns = listOf(
+        Regex("""\bi\s+appreciate\s+your\s+(?:honesty|candor|candour|perspective|feedback|openness)\b""", ignoreCase),
+        Regex("""\b(?:delicate\s+)?balance\s+of\s+power\b""", ignoreCase),
+        Regex("""\bdiplomatic\s+solutions?\b""", ignoreCase),
+        Regex("""\bresolv(?:e|ing)\s+our\s+differences\b""", ignoreCase),
+        Regex("""\bmutual\s+respect\b""", ignoreCase),
+        Regex("""\bapproach\s+these\s+matters\s+with\s+prudence\b""", ignoreCase),
+        Regex("""\bescalat(?:e|ing)\s+tensions\b""", ignoreCase),
+        Regex("""\benduring\s+outcomes?\b""", ignoreCase),
+        Regex("""\bin\s+the\s+best\s+interest\s+of\s+our\s+nations\b""", ignoreCase),
+        Regex("""\bi\s+understand\s+your\s+concern\b""", ignoreCase)
+    )
+
+    fun matchedCliches(reply: String): List<String> =
+        patterns.mapNotNull { it.find(reply)?.value }
+
+    fun hasCliche(reply: String): Boolean = patterns.any { it.containsMatchIn(reply) }
 }
 
 /**
@@ -432,6 +468,7 @@ class ChatSession(
             add(profile.background)
             addAll(profile.reasons)
             addAll(profile.situation)
+            addAll(profile.history)
             addAll(profile.voiceSamples)
         }
         val checks = Checks(references, profile.sheet, allowedText, allowAgreement = proposalAccepted)
@@ -461,13 +498,14 @@ class ChatSession(
                     Problem.Agreement -> request.copy(system = request.system + "\n" + FIRM_REMINDER, temperature = 0.5f)
                     Problem.ContradictsAcceptance -> request.copy(system = request.system + "\n" + ACCEPTANCE_REMINDER, temperature = 0.4f)
                     Problem.Echo -> request.copy(system = request.system + "\n" + ECHO_REMINDER, temperature = 0.9f)
+                    Problem.Cliche -> request.copy(system = request.system + "\n" + clicheReminder(profile), temperature = 0.85f)
                     Problem.Empty -> request.copy(system = request.system + "\n" + EMPTY_REMINDER, temperature = 0.6f)
                     is Problem.Claims -> request.copy(system = request.system + "\n" + claimReminder(problem.violations), temperature = 0.5f)
                     Problem.None -> request
                 }
                 val second = generate(retryRequest, profile)
                 // If the retry said nothing, a first reply that only needs repairing (not a fake agreement) is repaired instead.
-                val candidate = second ?: if (problem is Problem.Echo || problem is Problem.Claims) first else null
+                val candidate = second ?: if (problem is Problem.Echo || problem is Problem.Claims || problem is Problem.Cliche) first else null
                 text = settle(candidate, problem, checks, snapshot.size)
             }
             lastDebug = Debug(
@@ -490,6 +528,7 @@ class ChatSession(
         data object Agreement : Problem
         data object ContradictsAcceptance : Problem
         data object Echo : Problem
+        data object Cliche : Problem
         data class Claims(val violations: List<ClaimGuard.Violation>) : Problem
     }
 
@@ -507,6 +546,7 @@ class ChatSession(
             !allowAgreement && CommitmentGuard.makesCommitment(text) -> Problem.Agreement
             allowAgreement && VerdictConsistencyGuard.contradictsAcceptance(text) -> Problem.ContradictsAcceptance
             echoes(text) -> Problem.Echo
+            ChatbotClicheGuard.hasCliche(text) -> Problem.Cliche
             else -> claims(text).takeIf { it.isNotEmpty() }?.let { Problem.Claims(it) } ?: Problem.None
         }
     }
@@ -574,6 +614,12 @@ class ChatSession(
 
         const val ECHO_REMINDER = "Your previous reply repeated your example lines or your own earlier words. " +
             "Reply again in new words, answering exactly what the player just said."
+
+        fun clicheReminder(profile: LeaderProfile): String {
+            val historyHook = profile.history.lastOrNull()?.let { " Ground your reply in your actual recent history (such as: $it)." } ?: ""
+            return "Your previous reply sounded like a generic modern AI assistant using clichés ('balance of power', 'mutual respect', 'appreciate your honesty', 'diplomatic solutions'). " +
+                "Reply again strictly in the distinct historical voice of ${profile.leaderName} of ${profile.nationName}, shaped by your personality and current relationship.$historyHook"
+        }
 
         const val EMPTY_REMINDER = "Your previous output was empty, spoke in third person, or contained internal analysis instead of spoken dialogue. " +
             "Speak directly in the FIRST PERSON (I, my, we) addressing the player as 'you' in 2 to 3 natural sentences, with no thinking steps or preamble."

@@ -291,10 +291,71 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
 
     fun onWarDeclared(attacker: Civilization, defender: Civilization, warType: WarType) {
         if (warType != WarType.DirectWar && warType != WarType.JoinWar && warType != WarType.TeamWar) return
+        val turn = gameInfo.turns
+        val hadFriendship = attacker.getDiplomacyManager(defender)?.hasFlag(DiplomacyFlags.DeclarationOfFriendship) == true
+        val hadPact = manager.allCommitments().any {
+            it.status == CommitmentStatus.Active &&
+                ((it.committer == attacker.civID && it.beneficiary == defender.civID) ||
+                    (it.committer == defender.civID && it.beneficiary == attacker.civID))
+        }
+        val suffix = when {
+            hadFriendship && hadPact -> " (breaking their prior friendship and diplomatic pact)"
+            hadFriendship -> " (breaking their prior Declaration of Friendship)"
+            hadPact -> " (breaking an active diplomatic pact)"
+            else -> ""
+        }
+        val attackerName = attacker.civName.tr(hideIcons = true)
+        val defenderName = defender.civName.tr(hideIcons = true)
+        if (attacker.isMajorCiv && defender.isMajorCiv) {
+            if (attacker.isAI() && defender.isHuman()) {
+                ChatStore.recordChronicle(
+                    gameInfo.gameId, gameInfo.chatData, "${attacker.civID}>${defender.civID}",
+                    "Turn $turn: You ($attackerName) declared war on $defenderName$suffix.", ::newSession
+                )
+                saveChatData()
+            } else if (attacker.isHuman() && defender.isAI()) {
+                ChatStore.recordChronicle(
+                    gameInfo.gameId, gameInfo.chatData, "${defender.civID}>${attacker.civID}",
+                    "Turn $turn: $attackerName declared war on you ($defenderName)$suffix.", ::newSession
+                )
+                saveChatData()
+            }
+            if (attacker.isHuman()) {
+                var recordedOther = false
+                for (observer in gameInfo.civilizations) {
+                    if (observer.isMajorCiv && observer.isAI() && !observer.isDefeated() && observer != defender && observer.knows(attacker) && observer.knows(defender)) {
+                        ChatStore.recordChronicle(
+                            gameInfo.gameId, gameInfo.chatData, "${observer.civID}>${attacker.civID}",
+                            "Turn $turn: $attackerName declared war on $defenderName.", ::newSession
+                        )
+                        recordedOther = true
+                    }
+                }
+                if (recordedOther) saveChatData()
+            }
+        }
         manager.onEvent(WorldEvent.WarDeclared(attacker.civID, defender.civID))
     }
 
     fun onPeaceMade(a: Civilization, b: Civilization) {
+        val turn = gameInfo.turns
+        val aName = a.civName.tr(hideIcons = true)
+        val bName = b.civName.tr(hideIcons = true)
+        if (a.isMajorCiv && b.isMajorCiv) {
+            if (a.isAI() && b.isHuman()) {
+                ChatStore.recordChronicle(
+                    gameInfo.gameId, gameInfo.chatData, "${a.civID}>${b.civID}",
+                    "Turn $turn: You ($aName) and $bName signed a peace treaty after your war.", ::newSession
+                )
+                saveChatData()
+            } else if (a.isHuman() && b.isAI()) {
+                ChatStore.recordChronicle(
+                    gameInfo.gameId, gameInfo.chatData, "${b.civID}>${a.civID}",
+                    "Turn $turn: You ($bName) and $aName signed a peace treaty after your war.", ::newSession
+                )
+                saveChatData()
+            }
+        }
         manager.onEvent(WorldEvent.PeaceMade(a.civID, b.civID))
     }
 
@@ -442,8 +503,10 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
     fun chatWith(ai: Civilization, human: Civilization): ChatSession =
         ChatStore.sessionFor(gameInfo.gameId, gameInfo.chatData, "${ai.civID}>${human.civID}", ::newSession)
 
-    fun chatContext(ai: Civilization, human: Civilization): Pair<LeaderProfile, NegotiationFacts> =
-        LeaderProfiles.of(ai, human) to NegotiationFacts.build(manager, ai.civID, human.civID)
+    fun chatContext(ai: Civilization, human: Civilization): Pair<LeaderProfile, NegotiationFacts> {
+        val chron = ChatStore.chronicleFor(gameInfo.gameId, gameInfo.chatData, "${ai.civID}>${human.civID}", ::newSession)
+        return LeaderProfiles.of(ai, human, chron) to NegotiationFacts.build(manager, ai.civID, human.civID)
+    }
 
     /** Captures plain data on the GL thread so [runSemanticParserIfNeeded] can run safely on a background thread. */
     internal fun captureSemanticContext(ai: Civilization, human: Civilization, playerText: String): SemanticTurnContext {
@@ -526,7 +589,8 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
     ): PreparedChatTurn {
         val pairKey = "${ai.civID}>${human.civID}"
         val facts = NegotiationFacts.build(manager, ai.civID, human.civID)
-        val initialProfile = LeaderProfiles.of(ai, human)
+        val chronicle = ChatStore.chronicleFor(gameInfo.gameId, gameInfo.chatData, pairKey, ::newSession)
+        val initialProfile = LeaderProfiles.of(ai, human, chronicle)
         val tracker = ChatStore.trackerFor(gameInfo.gameId, gameInfo.chatData, pairKey, ::newSession)
         val tone = tracker.analyze(playerText, initialProfile, facts, gameInfo.turns, semanticHint)
         val denouncedNow = applyToneOpinionAndConsequences(ai, human, pairKey, tone)
@@ -563,7 +627,7 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             evaluateIntelligence(ai, human, playerText, majorThirdCivs)
         } else null
 
-        val updatedProfile = LeaderProfiles.of(ai, human)
+        val updatedProfile = LeaderProfiles.of(ai, human, chronicle)
         saveChatData()
         return PreparedChatTurn(updatedProfile, facts, tone, proposal, classicAssessment, execTrade, intelReport, denouncedNow)
     }
@@ -925,7 +989,22 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
 
     fun confirmChatDeal(draft: DealDraft): Boolean {
         val proposed = manager.propose(draft) as? ProposalResult.Proposed ?: return false
-        return manager.accept(proposed.dealId, draft.counterparty) == AcceptResult.Activated
+        val activated = manager.accept(proposed.dealId, draft.counterparty) == AcceptResult.Activated
+        if (activated) {
+            val summary = draft.items.joinToString(", ") { it.describe() }
+            val a = gameInfo.civMap[draft.proposer]
+            val b = gameInfo.civMap[draft.counterparty]
+            val ai = if (a?.isAI() == true) a else if (b?.isAI() == true) b else null
+            val human = if (a?.isHuman() == true) a else if (b?.isHuman() == true) b else null
+            if (ai != null && human != null) {
+                ChatStore.recordChronicle(
+                    gameInfo.gameId, gameInfo.chatData, "${ai.civID}>${human.civID}",
+                    "Turn ${gameInfo.turns}: You and ${human.civName.tr(hideIcons = true)} signed a diplomatic pact ($summary).", ::newSession
+                )
+                saveChatData()
+            }
+        }
+        return activated
     }
 
     /** Records an explicit refusal of an AI's deal proposal so it does not spam the player again soon. */

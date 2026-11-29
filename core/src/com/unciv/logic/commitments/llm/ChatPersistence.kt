@@ -3,9 +3,9 @@ package com.unciv.logic.commitments.llm
 import com.unciv.logic.commitments.CommitmentSnapshotCodec
 
 /**
- * Serializes and restores chat transcripts, manipulation-tracker history, and proactive-proposal cooldowns
- * per leader pair into a single versioned string (`GameInfo.chatData`), so conversations, brown-nosing memory,
- * hostility strikes, and refusal cooldowns survive turn clones and save/load.
+ * Serializes and restores chat transcripts, manipulation-tracker history, proactive-proposal cooldowns,
+ * and diplomatic chronicle milestones per leader pair into a single versioned string (`GameInfo.chatData`),
+ * so conversations, shared history, brown-nosing memory, hostility strikes, and cooldowns survive turn clones and save/load.
  */
 data class SavedLeaderChat(
     val key: String,
@@ -13,12 +13,14 @@ data class SavedLeaderChat(
     val recentFlatteries: List<Boolean> = emptyList(),
     val recentFlatteryAsks: List<Boolean> = emptyList(),
     val hostileStrikes: Int = 0,
-    val lastProactiveTurn: Int? = null
+    val lastProactiveTurn: Int? = null,
+    val chronicle: List<String> = emptyList()
 )
 
 object ChatSnapshotCodec {
     private const val VERSION = "CHAT_V1"
     private const val MAX_SAVED_MESSAGES_PER_PAIR = 24
+    private const val MAX_CHRONICLE_ENTRIES_PER_PAIR = 8
 
     fun encode(chats: Collection<SavedLeaderChat>): String = buildString {
         if (chats.isEmpty()) return ""
@@ -33,6 +35,9 @@ object ChatSnapshotCodec {
                 val role = if (msg.fromPlayer) "P" else "L"
                 appendLine("M|$escKey|$role|${CommitmentSnapshotCodec.esc(msg.text)}")
             }
+            for (entry in chat.chronicle.takeLast(MAX_CHRONICLE_ENTRIES_PER_PAIR)) {
+                appendLine("E|$escKey|${CommitmentSnapshotCodec.esc(entry)}")
+            }
         }
     }
 
@@ -46,6 +51,7 @@ object ChatSnapshotCodec {
         val asksByKey = HashMap<String, List<Boolean>>()
         val strikesByKey = HashMap<String, Int>()
         val proactiveTurnsByKey = HashMap<String, Int?>()
+        val chronicleByKey = HashMap<String, MutableList<String>>()
 
         for (line in lines.drop(1)) {
             val parts = line.split('|')
@@ -64,6 +70,12 @@ object ChatSnapshotCodec {
                     val msgText = CommitmentSnapshotCodec.unesc(parts[3])
                     messagesByKey.getOrPut(key) { ArrayList() }.add(ChatSession.Message(fromPlayer, msgText))
                 }
+                "E" -> if (parts.size >= 3) {
+                    val key = CommitmentSnapshotCodec.unesc(parts[1])
+                    val entry = CommitmentSnapshotCodec.unesc(parts[2])
+                    if (!messagesByKey.containsKey(key)) messagesByKey[key] = ArrayList()
+                    chronicleByKey.getOrPut(key) { ArrayList() }.add(entry)
+                }
             }
         }
         return messagesByKey.map { (key, msgs) ->
@@ -73,7 +85,8 @@ object ChatSnapshotCodec {
                 recentFlatteries = flatteriesByKey[key].orEmpty(),
                 recentFlatteryAsks = asksByKey[key].orEmpty(),
                 hostileStrikes = strikesByKey[key] ?: 0,
-                lastProactiveTurn = proactiveTurnsByKey[key]
+                lastProactiveTurn = proactiveTurnsByKey[key],
+                chronicle = chronicleByKey[key].orEmpty()
             )
         }
     }
