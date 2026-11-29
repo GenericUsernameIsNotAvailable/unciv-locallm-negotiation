@@ -30,7 +30,7 @@ class Stage14Tests {
         Assert.assertTrue(prompt.startsWith("<|turn>system\nYou are Suleiman I"))
         Assert.assertTrue(prompt.contains("<|turn>user\nGreetings Sultan.<turn|>\n"))
         Assert.assertTrue(prompt.contains("<|turn>model\nSpeak quickly, envoy.<turn|>\n"))
-        Assert.assertTrue(prompt.endsWith("<|turn>user\nhi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>"))
+        Assert.assertTrue(prompt.endsWith("<|turn>user\nhi<turn|>\n<|turn>model\n<|channel>thought\nThinking skipped.\n<channel|>"))
     }
 
     @Test
@@ -211,5 +211,124 @@ class Stage14Tests {
         Assert.assertTrue(prompt.contains("Turn 142: You (England) declared war on Byzantium."))
         Assert.assertTrue(prompt.contains("Your speaking style right now:"))
         Assert.assertTrue(prompt.contains("regal composure"))
+    }
+
+    @Test
+    fun `buildPromptForModel supports Llama 3, Gemma 3, Qwen 3_5 non-thinking, LFM2_5 ChatML, and custom nativeTemplate auto-detection`() {
+        val req = LlmRequest(
+            system = "You are Wu Zetian, ruler of China.",
+            user = "What do you think of Carthage?",
+            history = listOf(
+                LlmMessage("user", "Greetings."),
+                LlmMessage("assistant", "State your business.")
+            ),
+            reasoningEffort = "none"
+        )
+
+        val llama3 = JniLlamaCppBridge.buildPromptForModel(req, "/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf")
+        Assert.assertTrue(llama3.startsWith("<|start_header_id|>system<|end_header_id|>\n\nYou are Wu Zetian"))
+        Assert.assertTrue(llama3.endsWith("<|start_header_id|>assistant<|end_header_id|>\n\n"))
+
+        val gemma3 = JniLlamaCppBridge.buildPromptForModel(req, "/models/gemma-3-4b-it-Q4_K_M.gguf")
+        Assert.assertTrue(gemma3.startsWith("<start_of_turn>user\nYou are Wu Zetian"))
+        Assert.assertTrue(gemma3.contains("<start_of_turn>model\nState your business.<end_of_turn>\n"))
+        Assert.assertTrue(gemma3.endsWith("<start_of_turn>model\n"))
+
+        val qwen35 = JniLlamaCppBridge.buildPromptForModel(req, "/models/Qwen3.5-2B-Q4_K_M.gguf")
+        Assert.assertTrue(qwen35.startsWith("<|im_start|>system\nYou are Wu Zetian"))
+        Assert.assertTrue(qwen35.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n"))
+
+        val lfm = JniLlamaCppBridge.buildPromptForModel(req, "/models/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")
+        Assert.assertTrue(lfm.startsWith("<|im_start|>system\nYou are Wu Zetian"))
+        Assert.assertTrue(lfm.endsWith("<|im_start|>assistant\n"))
+
+        val customViaTemplate = JniLlamaCppBridge.buildPromptForModel(
+            req,
+            "/models/my-custom-rp-model.gguf",
+            nativeTemplate = "{% for m in messages %}<|start_header_id|>{{ m.role }}<|end_header_id|>{% endfor %}"
+        )
+        Assert.assertTrue("Custom GGUF should auto-detect Llama 3 from nativeTemplate", customViaTemplate.contains("<|start_header_id|>system<|end_header_id|>"))
+    }
+
+    @Test
+    fun `OnDeviceLlmBackend resolves Fastest Fallback without overwriting user Default and discovers custom GGUFs`() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("unciv-llm-v133-test").toFile()
+        try {
+            val mgr = com.unciv.logic.commitments.llm.OnDeviceModelManager { tmpDir }
+            // Write a valid dummy GGUF file (>1 MB with "GGUF" magic header) for Fastest Fallback
+            val fallbackSpec = com.unciv.logic.commitments.llm.MobileModelSpec.fallbackSpec()
+            val fbFile = mgr.modelFile(fallbackSpec)
+            fbFile.outputStream().use { out ->
+                out.write(byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte()))
+                out.write(ByteArray(1024 * 1024 + 64))
+            }
+            Assert.assertTrue(mgr.isValidGgufFile(fbFile))
+
+            // Write a custom GGUF file and verify auto-discovery
+            val customFile = java.io.File(tmpDir, "my-roleplay-3b.gguf")
+            customFile.outputStream().use { out ->
+                out.write(byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte()))
+                out.write(ByteArray(1024 * 1024 + 64))
+            }
+            Assert.assertEquals(1, mgr.customModels().size)
+            Assert.assertEquals("my-roleplay-3b.gguf", mgr.customModels().single().fileName)
+
+            // Default is Llama 3.2 3B (not downloaded); backend should resolve to Fastest Fallback without changing Default
+            val defaultSpec = com.unciv.logic.commitments.llm.MobileModelSpec.byIdOrDefault("llama3.2:3b")
+            val backend = com.unciv.logic.commitments.llm.OnDeviceLlmBackend(
+                bridgeProvider = { null },
+                modelManager = mgr,
+                selectedSpec = { defaultSpec }
+            )
+            val (resolved, usingFallback) = backend.resolveActiveSpec()
+            Assert.assertEquals(fallbackSpec.id, resolved.id)
+            Assert.assertTrue("Should report usingFallback = true when Default is not downloaded", usingFallback)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `systemPrompt injects real third-party opinions and ChatbotClicheGuard catches textbook essay phrases`() {
+        val f = Fixture()
+        val profile = LeaderProfile(
+            leaderName = "Wu Zetian",
+            nationName = "China",
+            traits = listOf("shrewd"),
+            relationship = "Neutral",
+            atWar = false,
+            giftCredit = 0,
+            strength = "about equal to yours",
+            thirdPartyOpinions = listOf("Carthage (Dido): Competitor (key feeling: The player's borders press too close).")
+        )
+        val prompt = ChatPromptBuilder.systemPrompt(profile, NegotiationFacts.build(f.manager, "China", "Spain"))
+        Assert.assertFalse("Should not break immersion with 'in a strategy game'", prompt.contains("in a strategy game"))
+        Assert.assertTrue(prompt.contains("Your actual view of other nations in this world"))
+        Assert.assertTrue(prompt.contains("Carthage (Dido): Competitor"))
+
+        val essayReply = "I hold a great deal of respect for Carthage's contributions to civilization. It could facilitate cultural exchange and economic growth."
+        Assert.assertTrue(com.unciv.logic.commitments.llm.ChatbotClicheGuard.hasCliche(essayReply))
+    }
+
+    @Test
+    fun `ChatSession falls back to in-character dialogue instead of empty failure when a model leaks reasoning twice`() {
+        val f = Fixture()
+        val profile = LeaderProfile(
+            leaderName = "Elizabeth",
+            nationName = "England",
+            traits = listOf("trader"),
+            relationship = "Competitor",
+            atWar = false,
+            giftCredit = 0,
+            strength = "about equal to yours"
+        )
+        val leakyBackend = object : com.unciv.logic.commitments.llm.LlmBackend {
+            override val isAvailable: Boolean = true
+            override fun generate(request: LlmRequest) =
+                com.unciv.logic.commitments.llm.LlmResponse("Thinking Process: 1. Analyze the input: The user greeted me.")
+        }
+        val session = ChatSession(leakyBackend)
+        val reply = session.send("Hello Elizabeth", profile, NegotiationFacts.build(f.manager, "England", "Spain"))
+        Assert.assertTrue("Leaked reasoning should gracefully produce an in-character Reply.Said", reply is ChatSession.Reply.Said)
     }
 }

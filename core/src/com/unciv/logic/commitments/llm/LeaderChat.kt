@@ -34,7 +34,11 @@ data class LeaderProfile(
     /** Concrete shared history and world milestones (recent wars, peace treaties, broken pacts, fallen nations). */
     val history: List<String> = emptyList(),
     /** Personality- and relationship-driven speaking register for this leader right now. */
-    val voiceStyle: String = ""
+    val voiceStyle: String = "",
+    /** This leader's actual in-game standing with other known nations (prevents real-world Wikipedia lectures). */
+    val thirdPartyOpinions: List<String> = emptyList(),
+    /** Brief in-character pondering lines shown transiently only if generation takes >1.5s; never added to chat history. */
+    val ponderingLines: List<String> = emptyList()
 ) {
     companion object {
         /** Words for the ratio of two military strengths on the same scale, from the leader's point of view. */
@@ -157,9 +161,9 @@ object ChatPromptBuilder {
             else -> ""
         }
         if (playerIdentity.isNotBlank()) {
-            appendLine("You are ${profile.leaderName}, ruler of ${profile.nationName}, in a strategy game. You are talking with the player ($playerIdentity), the ruler of another nation.")
+            appendLine("You are ${profile.leaderName}, ruler of ${profile.nationName}, holding court and talking with $playerIdentity, the ruler of another nation.")
         } else {
-            appendLine("You are ${profile.leaderName}, ruler of ${profile.nationName}, in a strategy game. You are talking with the player, the ruler of another nation.")
+            appendLine("You are ${profile.leaderName}, ruler of ${profile.nationName}, holding court and talking with the ruler of another nation.")
         }
         val character = profile.temperament.ifBlank { if (profile.traits.isEmpty()) "an ordinary ruler" else profile.traits.joinToString(", ") }
         appendLine("Your character: $character.")
@@ -174,8 +178,12 @@ object ChatPromptBuilder {
             profile.situation.forEach { appendLine("- $it") }
         }
         if (profile.history.isNotEmpty()) {
-            appendLine("Shared history and recent world events (you remember these vividly — draw on them naturally when relevant):")
+            appendLine("Shared history and recent world events (draw on these naturally when relevant):")
             profile.history.forEach { appendLine("- $it") }
+        }
+        if (profile.thirdPartyOpinions.isNotEmpty()) {
+            appendLine("Your actual view of other nations in this world (use ONLY these opinions; never recite real-world textbook history):")
+            profile.thirdPartyOpinions.forEach { appendLine("- $it") }
         }
         if (profile.voiceStyle.isNotBlank()) {
             appendLine("Your speaking style right now: ${profile.voiceStyle}")
@@ -200,17 +208,16 @@ object ChatPromptBuilder {
             appendLine("Examples of how you sound. They only show your voice; never repeat them:")
             profile.voiceSamples.forEach { appendLine("- \"$it\"") }
         }
-        val factsBlock = facts.toPromptBlock().lines().drop(1).joinToString("\n").trim() // first line only repeats who is speaking
+        val factsBlock = facts.toPromptBlock().lines().drop(1).joinToString("\n").trim()
         if (factsBlock.isNotEmpty()) appendLine(factsBlock)
-        if (toneNote.isNotBlank()) appendLine("Note on the player's latest message: $toneNote")
+        if (toneNote.isNotBlank()) appendLine("Note on their latest remark: $toneNote")
         if (proposalDirective.isNotBlank()) appendLine(proposalDirective)
         appendLine("How to speak:")
-        appendLine("- Speak only in words, in your own voice, in two to three complete, natural sentences. No actions, descriptions or text in brackets.")
-        appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Never refer to yourself in the third person, never mention 'the user' or 'the player', and never output reasoning, numbered analysis, or planning.")
-        appendLine("- Stay deeply in character as ${profile.leaderName} of ${profile.nationName}: let your specific personality and current feelings shape your tone, cadence, and choice of words. Never use modern AI or corporate-diplomat clichés (never say 'I appreciate your honesty', 'delicate balance of power', 'mutual respect', 'diplomatic solutions', 'resolving our differences', 'approach these matters with prudence', 'escalating tensions', 'enduring outcomes', 'in the best interest of our nations', or 'I understand your concern').")
+        val lengthRule = if (proposalDirective.isBlank()) "one to two vivid, natural sentences" else "two natural sentences"
+        appendLine("- Speak only in words, in your own voice, in $lengthRule. No actions, descriptions or text in brackets.")
+        appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Stay deeply in character as ${profile.leaderName} of ${profile.nationName}. Never use modern AI or corporate-diplomat clichés ('I appreciate your honesty', 'delicate balance of power', 'mutual respect', 'diplomatic solutions', 'cultural exchange', 'global economy', 'strategic alliances', 'potential benefits', 'consider this proposal carefully').")
         appendLine("- Write numbers above 20 as digits (e.g. 272, 350, 993) rather than spelling them out in words.")
-        appendLine("- Answer what the player has just said and engage with their point so the conversation flows naturally. Do not greet again unless they greeted you.")
-        appendLine("- Even if you are warlike or have little interest in trade, you are holding a diplomatic audience: weigh proposals pragmatically instead of shutting down the conversation with one-word dismissals.")
+        appendLine("- Answer what the player has just said so the conversation flows naturally. Do not greet again unless they greeted you.")
         appendLine("- Let your character, feelings and situation colour how you react, but do not announce them or keep returning to them: respond to what the player raised. Do not be warmer or colder than your feelings above.")
         appendLine("- Say only what you were told above. Do not invent history, wars, battles, conquests, titles, numbers, people or places. Your character is how you tend to act, not something that has happened. If you do not know, say so in your own way.")
         appendLine("- Vary your words. Do not keep returning to the same few themes unless the player does.")
@@ -270,7 +277,14 @@ object ChatbotClicheGuard {
         Regex("""\bescalat(?:e|ing)\s+tensions\b""", ignoreCase),
         Regex("""\benduring\s+outcomes?\b""", ignoreCase),
         Regex("""\bin\s+the\s+best\s+interest\s+of\s+our\s+nations\b""", ignoreCase),
-        Regex("""\bi\s+understand\s+your\s+concern\b""", ignoreCase)
+        Regex("""\bi\s+understand\s+your\s+concern\b""", ignoreCase),
+        Regex("""\bcontributions\s+to\s+civilization\b""", ignoreCase),
+        Regex("""\bfacilitate\s+cultural\s+exchange\b""", ignoreCase),
+        Regex("""\b(?:cultural\s+exchange|economic\s+growth|technological\s+advancements)\b""", ignoreCase),
+        Regex("""\b(?:global\s+economy|strategic\s+alliances|potential\s+benefits)\b""", ignoreCase),
+        Regex("""\bconsider\s+this\s+proposal\s+carefully\b""", ignoreCase),
+        Regex("""\bmutual\s+understanding\s+through\s+friendly\s+relations\b""", ignoreCase),
+        Regex("""\bbenefit\s+both\s+nations\s+greatly\b""", ignoreCase)
     )
 
     fun matchedCliches(reply: String): List<String> =
@@ -343,6 +357,24 @@ object ReplyCleaner {
         RegexOption.IGNORE_CASE
     )
     private const val MAX_LENGTH = 400
+
+    /** True when raw model output looks like hidden reasoning, meta-analysis, or third-person narration. */
+    fun looksLikeLeakedReasoning(raw: String, leaderName: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (thinking.containsMatchIn(trimmed) || gemmaChannel.containsMatchIn(trimmed)) return true
+        val stripped = trimmed
+            .replace(thinking, " ")
+            .replace(gemmaChannel, " ")
+            .replace(strayControlTokens, " ")
+            .trim()
+        if (leakedThinkingPreamble.containsMatchIn(stripped) || leakedMetaAnalysis.containsMatchIn(stripped)) return true
+        val thirdPersonSelf = Regex(
+            """^${Regex.escape(leaderName)}\s+(?:says|replies|responds|looks|nods|smiles|frowns|considers|turns|speaks|declares|pauses|thinks|sighs)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        return thirdPersonSelf.containsMatchIn(stripped)
+    }
 
     /** Tidies a raw model reply into plain spoken words; returns null if nothing usable is left. */
     fun clean(raw: String, leaderName: String): String? {
@@ -450,13 +482,20 @@ class ChatSession(
         val history = snapshot.dropLast(1).takeLast(maxHistory)
             .map { LlmMessage(if (it.fromPlayer) "user" else "assistant", it.text) }
         val recentPlayerTexts = snapshot.dropLast(1).filter { it.fromPlayer }.takeLast(1).map { it.text }
+        val effort = reasoningEffort()
+        val nonThinking = effort != null && effort.equals("none", ignoreCase = true)
+        val tokenBudget = when {
+            !nonThinking -> REPLY_TOKEN_BUDGET
+            proposalDirective.isNotBlank() -> DEAL_TOKEN_BUDGET
+            else -> CHAT_TOKEN_BUDGET
+        }
         val request = LlmRequest(
             system = ChatPromptBuilder.systemPrompt(profile, facts, last.text, recentPlayerTexts, toneNote, proposalDirective),
             user = last.text,
-            maxTokens = REPLY_TOKEN_BUDGET,
-            temperature = 0.8f,
+            maxTokens = tokenBudget,
+            temperature = 0.78f,
             history = history,
-            reasoningEffort = reasoningEffort()
+            reasoningEffort = effort
         )
 
         // Lines the leader must not simply repeat: its own example lines and what it said a moment ago.
@@ -469,6 +508,7 @@ class ChatSession(
             addAll(profile.reasons)
             addAll(profile.situation)
             addAll(profile.history)
+            addAll(profile.thirdPartyOpinions)
             addAll(profile.voiceSamples)
         }
         val checks = Checks(references, profile.sheet, allowedText, allowAgreement = proposalAccepted)
@@ -487,12 +527,13 @@ class ChatSession(
         } else null
 
         try {
-            val first = LlmStreamContext.withSink(streamSink) { generate(request, profile) }
+            val firstRawText = LlmStreamContext.withSink(streamSink) { backend.generate(request).text }
+            val first = ReplyCleaner.clean(firstRawText, profile.leaderName)
+            var leakedReasoning = first == null && ReplyCleaner.looksLikeLeakedReasoning(firstRawText, profile.leaderName)
             val problem = checks.of(first)
             var text: String? = first
             var retried = false
             if (problem != Problem.None) {
-                // Nothing usable, a fake agreement, a repeat, or a claim about its nation that is not true. Ask once more.
                 retried = true
                 val retryRequest = when (problem) {
                     Problem.Agreement -> request.copy(system = request.system + "\n" + FIRM_REMINDER, temperature = 0.5f)
@@ -503,10 +544,13 @@ class ChatSession(
                     is Problem.Claims -> request.copy(system = request.system + "\n" + claimReminder(problem.violations), temperature = 0.5f)
                     Problem.None -> request
                 }
-                val second = generate(retryRequest, profile)
-                // If the retry said nothing, a first reply that only needs repairing (not a fake agreement) is repaired instead.
+                val secondRawText = backend.generate(retryRequest).text
+                val second = ReplyCleaner.clean(secondRawText, profile.leaderName)
+                if (second == null && ReplyCleaner.looksLikeLeakedReasoning(secondRawText, profile.leaderName)) {
+                    leakedReasoning = true
+                }
                 val candidate = second ?: if (problem is Problem.Echo || problem is Problem.Claims || problem is Problem.Cliche) first else null
-                text = settle(candidate, problem, checks, snapshot.size)
+                text = settle(candidate, problem, checks, snapshot.size, profile, leakedReasoning)
             }
             lastDebug = Debug(
                 first, problem == Problem.Agreement, retried, firstEchoed = problem == Problem.Echo,
@@ -555,12 +599,20 @@ class ChatSession(
      * The reply to show once the one retry is done: the candidate if it is clean, otherwise repaired by cutting out
      * what is wrong, and a neutral line if nothing is left. Null means there was nothing usable at all.
      */
-    private fun settle(candidate: String?, firstProblem: Problem, checks: Checks, salt: Int): String? {
+    private fun settle(
+        candidate: String?,
+        firstProblem: Problem,
+        checks: Checks,
+        salt: Int,
+        profile: LeaderProfile,
+        leakedReasoning: Boolean = false
+    ): String? {
         if (candidate == null) {
             return when {
                 firstProblem == Problem.Agreement -> FALLBACKS[salt % FALLBACKS.size]
                 firstProblem == Problem.ContradictsAcceptance || checks.allowAgreement ->
                     ACCEPTED_FALLBACKS[salt % ACCEPTED_FALLBACKS.size]
+                leakedReasoning -> inCharacterFallback(profile, salt)
                 else -> null
             }
         }
@@ -579,9 +631,6 @@ class ChatSession(
         return text
     }
 
-    private fun generate(request: LlmRequest, profile: LeaderProfile): String? =
-        ReplyCleaner.clean(backend.generate(request).text, profile.leaderName)
-
     /** [say] followed by [reply]; convenient for tests. */
     fun send(playerText: String, profile: LeaderProfile, facts: NegotiationFacts): Reply {
         say(playerText)
@@ -594,6 +643,28 @@ class ChatSession(
          * budget means an empty reply. Models that do not think stop by themselves after a sentence or two.
          */
         const val REPLY_TOKEN_BUDGET = 1024
+        const val CHAT_TOKEN_BUDGET = 115
+        const val DEAL_TOKEN_BUDGET = 155
+
+        fun inCharacterFallback(profile: LeaderProfile, salt: Int): String {
+            val isHostile = profile.atWar || profile.relationship == "Enemy" || profile.relationship == "Unforgivable"
+            val isWarm = !profile.atWar && (profile.relationship == "Ally" || profile.relationship == "Friend" || profile.relationship == "Favorable")
+            val pool = when {
+                isHostile -> listOf(
+                    "Save your breath. ${profile.nationName} has little patience for idle chatter.",
+                    "Speak plainly or leave my court. You already know where we stand."
+                )
+                isWarm -> listOf(
+                    "Speak your mind freely, my friend — what matter brings you to ${profile.nationName}?",
+                    "You have my ear. Tell me clearly what you wish to discuss."
+                )
+                else -> listOf(
+                    "State your business clearly, and ${profile.nationName} shall answer.",
+                    "Be plain with me — what matter do you bring before my court?"
+                )
+            }
+            return pool[salt % pool.size]
+        }
 
         const val FIRM_REMINDER = "Your previous reply wrongly agreed to, accepted or promised something, or thanked them for something. " +
             "Reply again: accept nothing, agree to nothing, promise nothing. Answer their words in keeping with your character."

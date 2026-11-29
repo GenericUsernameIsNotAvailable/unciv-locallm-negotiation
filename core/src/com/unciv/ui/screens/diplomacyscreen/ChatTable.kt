@@ -16,7 +16,6 @@ import com.unciv.logic.commitments.llm.ChatSession
 import com.unciv.logic.commitments.llm.ClassicTradeAssessment
 import com.unciv.logic.commitments.llm.ManipulationSignal
 import com.unciv.logic.commitments.llm.MessageToneAnalysis
-import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.event.EventBus
 import com.unciv.logic.negotiation.ChatStore
 import com.unciv.logic.negotiation.LlmSettings
@@ -36,11 +35,14 @@ import com.unciv.ui.screens.basescreen.UncivStage
 import com.unciv.utils.Concurrency
 import com.unciv.utils.launchOnGLThread
 import com.unciv.utils.withGLContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A text conversation with an AI leader, shown on the right side of the diplomacy screen.
  * Supports binding Commitment Deal cards, Classic Trade cards synced with [TradeTable],
- * live token streaming, hybrid Civ 5 quick-prompt chips, and dynamic mobile keyboard layout.
+ * live token streaming, zero-pollution 1.5s pondering beats, hybrid Civ 5 quick-prompt chips,
+ * and dynamic mobile keyboard layout.
  */
 internal class ChatTable(
     private val diplomacyScreen: DiplomacyScreen,
@@ -83,7 +85,10 @@ internal class ChatTable(
             ?: Rectangle(0f, 0f, diplomacyScreen.stage.width.takeIf { it > 0f } ?: 800f, diplomacyScreen.stage.height.takeIf { it > 0f } ?: 600f)
 
     private var waitingForReply = false
+    private val activeTurnSeq = AtomicInteger(0)
     private var streamingLineLabel: Label? = null
+    /** UI-only pondering beat shown when reply takes >1.5s; NEVER stored in ChatSession or sent to the LLM. */
+    private var activePonderingPrefix: String? = null
     private var pendingDeal: DealDraft? = null
     private var pendingClassicTrade: Trade? = null
     private var pendingClassicAccepted: Boolean = false
@@ -137,6 +142,18 @@ internal class ChatTable(
         applyVisibleArea(lastVisibleArea)
 
         Concurrency.run("Warmup local LLM") {
+            // Auto-download ONLY the fastest fallback model (~730 MB) if zero models exist on disk.
+            if (LlmSettings.isUsingOnDevice() && LlmSettings.modelManager.downloadedModels().isEmpty()) {
+                val fallback = LlmSettings.fallbackModelSpec()
+                launchOnGLThread {
+                    modelLabel.setText("AI: Downloading fastest model (${fallback.ollamaTag}, ~${fallback.approxSizeMb} MB)...")
+                }
+                LlmSettings.ensureFastestFallbackDownloadedIfNone { doneMb, totalMb ->
+                    launchOnGLThread {
+                        modelLabel.setText("AI: Downloading fastest model (${fallback.ollamaTag}): $doneMb / $totalMb MB")
+                    }
+                }
+            }
             LlmSettings.warmUpBackgroundModel()
             launchOnGLThread {
                 modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
@@ -167,7 +184,7 @@ internal class ChatTable(
             } else {
                 add("Non-Aggression" to "Let us sign a Non-Aggression Pact for 20 turns.")
                 add("Offer Trade" to "I offer 100 gold for one of your luxury resources.")
-                add("Open Borders" to "Shall we agree to Open Borders?")
+                add("Open Borders" to "I offer Open Borders for your Open Borders.")
                 add("Border Warning" to "Stop settling cities near my borders.")
                 if (firstRival != null) {
                     add("Ask: $firstRival" to "What do you think of $firstRival?")
@@ -250,15 +267,44 @@ internal class ChatTable(
         input.text = ""
         pendingDeal = null
         pendingClassicTrade = null
+        activePonderingPrefix = null
         latestTurnNotices.clear()
         session.say(text)
         negotiation.saveChatData()
         waitingForReply = true
+        val turnSeq = activeTurnSeq.incrementAndGet()
+        val firstTokenArrived = AtomicBoolean(false)
         sendButton.disable()
         refresh()
 
         val semCtx = negotiation.captureSemanticContext(aiCiv, humanCiv, text)
+        val previewProfile = negotiation.chatContext(aiCiv, humanCiv).first
+        val ponderingChoices = previewProfile.ponderingLines
+        val ponderingLine = if (ponderingChoices.isNotEmpty()) {
+            ponderingChoices[turnSeq % ponderingChoices.size]
+        } else {
+            "Hmm... give me a moment to weigh your words."
+        }
         var lastStreamUiUpdateMs = 0L
+
+        // Adaptive 1.5s pondering beat: fires ONLY if the model has not emitted any tokens after 1.5s.
+        // Kept purely in UI state so it uses ZERO context tokens on future turns.
+        Concurrency.run("Leader pondering timer") {
+            try {
+                Thread.sleep(PONDERING_DELAY_MS)
+            } catch (_: InterruptedException) {
+                return@run
+            }
+            if (activeTurnSeq.get() == turnSeq && !firstTokenArrived.get()) {
+                launchOnGLThread {
+                    if (waitingForReply && activeTurnSeq.get() == turnSeq && !firstTokenArrived.get()) {
+                        activePonderingPrefix = ponderingLine
+                        streamingLineLabel?.setText("$leaderName: $ponderingLine")
+                        scrollToEnd()
+                    }
+                }
+            }
+        }
 
         Concurrency.run("Leader chat") {
             var prepared: PreparedChatTurn? = null
@@ -276,12 +322,15 @@ internal class ChatTable(
                     proposalDirective = p.directive,
                     proposalAccepted = p.allowsAgreement,
                     onStreamText = { partial ->
+                        firstTokenArrived.set(true)
                         val now = System.currentTimeMillis()
                         if (now - lastStreamUiUpdateMs >= STREAM_UI_THROTTLE_MS) {
                             lastStreamUiUpdateMs = now
                             launchOnGLThread {
-                                if (waitingForReply) {
-                                    streamingLineLabel?.setText("$leaderName: $partial")
+                                if (waitingForReply && activeTurnSeq.get() == turnSeq) {
+                                    val prefix = activePonderingPrefix
+                                    val combined = if (prefix != null) "$leaderName: $prefix\n$partial" else "$leaderName: $partial"
+                                    streamingLineLabel?.setText(combined)
                                     scrollToEnd()
                                 }
                             }
@@ -302,6 +351,7 @@ internal class ChatTable(
                     diplomacyScreen.updateLeftSideTable(aiCiv)
                     negotiation.saveChatData()
                     rebuildQuickPrompts()
+                    modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
 
                     if (p?.tone?.walkedOut == true || negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) {
                         lockAudienceForTurn()
@@ -320,7 +370,16 @@ internal class ChatTable(
                             pendingDeal = null
                         }
                     }
-                    refresh(failure = (reply as? ChatSession.Reply.Failed)?.reason)
+                    val failureReason = (reply as? ChatSession.Reply.Failed)?.reason
+                    // Never show raw "(The leader said nothing usable)" in live play; only surface real runtime/download errors.
+                    if (failureReason != null && failureReason.contains("nothing usable", ignoreCase = true)) {
+                        activePonderingPrefix = null
+                        session.addLeaderInitiative("State your business plainly, and ${aiCiv.civName} shall answer.")
+                        negotiation.saveChatData()
+                        refresh(failure = null)
+                    } else {
+                        refresh(failure = failureReason)
+                    }
                 }
             }
         }
@@ -329,14 +388,22 @@ internal class ChatTable(
     private fun refresh(failure: String? = null) {
         transcriptTable.clear()
         streamingLineLabel = null
-        for (message in session.messages) {
+        val allMsgs = session.messages
+        val lastLeaderIndex = allMsgs.indexOfLast { !it.fromPlayer }
+        allMsgs.forEachIndexed { idx, message ->
+            // If this turn showed a pondering beat before the reply arrived, show it transiently right above
+            // the newest leader reply so the player's eyes don't lose text; never saved to history or LLM context.
+            if (!waitingForReply && idx == lastLeaderIndex && activePonderingPrefix != null) {
+                addLine(leaderName, activePonderingPrefix!!, fromPlayer = false, color = Color.LIGHT_GRAY)
+            }
             addLine(if (message.fromPlayer) "You" else leaderName, message.text, message.fromPlayer)
         }
         for (notice in latestTurnNotices) {
             addLine("", notice, fromPlayer = false, color = Color.GOLD)
         }
         if (waitingForReply) {
-            streamingLineLabel = addLine(leaderName, "…", false)
+            val initialText = activePonderingPrefix ?: "…"
+            streamingLineLabel = addLine(leaderName, initialText, false)
         }
         if (failure != null) addLine("", "($failure)", false, Color.GRAY)
         rebuildDealCard()
@@ -461,16 +528,33 @@ internal class ChatTable(
 
     private fun openModelSetupPopup() {
         val popup = Popup(diplomacyScreen)
-        popup.addGoodSizedLabel("On-Device AI Model Setup (Runs 100% Locally on Device)", size = 20).colspan(2).row()
-        popup.addGoodSizedLabel("Active: ${LlmSettings.statusDescription()}", size = 14).colspan(2).padBottom(8f).row()
+        popup.addGoodSizedLabel("On-Device AI Model Setup (100% Local)", size = 20).colspan(2).row()
+        popup.addGoodSizedLabel("Active: ${LlmSettings.statusDescription()}", size = 14).colspan(2).padBottom(4f).row()
+        popup.addGoodSizedLabel(
+            "★ Default = your preferred voice. ⚡ Fastest Fallback (~730 MB) is auto-downloaded only when no models exist; other models are optional.",
+            size = 12
+        ).colspan(2).padBottom(8f).row()
 
-        for (spec in MobileModelSpec.CATALOG) {
+        val listTable = Table().apply { defaults().pad(3f) }
+        for (spec in LlmSettings.modelManager.allModels()) {
             val downloaded = LlmSettings.modelManager.isDownloaded(spec)
-            val isSelected = LlmSettings.current().model.equals(spec.ollamaTag, ignoreCase = true) ||
-                LlmSettings.current().model.equals(spec.id, ignoreCase = true)
-            val selectLabel = if (isSelected) "Selected (${spec.ollamaTag})" else "Use ${spec.ollamaTag}"
+            val isDefault = LlmSettings.isDefaultModel(spec)
+            val isFallback = LlmSettings.isFallbackModel(spec)
+            val badge = buildString {
+                if (isDefault) append("[★ DEFAULT] ")
+                if (isFallback) append("[⚡ FALLBACK] ")
+            }
+            val titleColor = when {
+                isDefault -> Color.GOLD
+                isFallback -> Color.CYAN
+                else -> Color.WHITE
+            }
+            val title = "$badge${spec.displayName}".toLabel(titleColor, 14).apply { wrap = true }
+            listTable.add(title).width(500f).colspan(2).left().row()
+
+            val selectLabel = if (isDefault) "★ Current Default" else "Set as ★ Default"
             val selectBtn = selectLabel.toTextButton().apply {
-                if (isSelected) disable()
+                if (isDefault) disable()
                 onClick {
                     LlmSettings.selectModel(spec.ollamaTag)
                     modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
@@ -485,36 +569,46 @@ internal class ChatTable(
                     popup.close()
                 }
             }
-            val dlText = if (downloaded) "Downloaded (${spec.approxSizeMb} MB)" else "Download On-Device (${spec.approxSizeMb} MB)"
-            val dlBtn = dlText.toTextButton().apply {
-                if (downloaded) disable()
-                onClick {
-                    disable()
-                    setText("Downloading...")
-                    Concurrency.run("Download LLM") {
-                        try {
-                            LlmSettings.modelManager.download(spec) { doneMb, totalMb ->
-                                launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
-                            }
-                            LlmSettings.selectModel(spec.ollamaTag)
-                            launchOnGLThread {
-                                setText("Downloaded (${spec.approxSizeMb} MB)")
-                                modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
-                            }
-                        } catch (e: Exception) {
-                            launchOnGLThread {
-                                enable()
-                                setText("Failed: retry")
-                                latestTurnNotices += "(Model download failed: ${e.message})"
-                                refresh()
+            val dlBtn = if (spec.isCustom) {
+                "Custom Local (${spec.approxSizeMb} MB)".toTextButton().apply { disable() }
+            } else {
+                val dlText = if (downloaded) "Downloaded (${spec.approxSizeMb} MB)" else "Download (${spec.approxSizeMb} MB)"
+                dlText.toTextButton().apply {
+                    if (downloaded) disable()
+                    onClick {
+                        disable()
+                        setText("Downloading...")
+                        Concurrency.run("Download LLM") {
+                            try {
+                                LlmSettings.modelManager.download(spec) { doneMb, totalMb ->
+                                    launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
+                                }
+                                launchOnGLThread {
+                                    setText("Downloaded (${spec.approxSizeMb} MB)")
+                                    modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
+                                }
+                            } catch (e: Exception) {
+                                launchOnGLThread {
+                                    enable()
+                                    setText("Failed: retry")
+                                    latestTurnNotices += "(Model download failed: ${e.message})"
+                                    refresh()
+                                }
                             }
                         }
                     }
                 }
             }
-            popup.add(selectBtn).left().pad(4f)
-            popup.add(dlBtn).right().pad(4f).row()
+            listTable.add(selectBtn).left().pad(4f)
+            listTable.add(dlBtn).right().pad(4f).row()
         }
+        val listScroll = ScrollPane(listTable, BaseScreen.skin).apply {
+            setFadeScrollBars(false)
+            setScrollingDisabled(true, false)
+        }
+        popup.add(listScroll).width(540f).maxHeight(360f).colspan(2).row()
+        popup.addGoodSizedLabel("Tip: Add custom GGUF URLs or delete model files in Main Menu -> Settings -> AI Models.", size = 12)
+            .colspan(2).padTop(4f).row()
         popup.addCloseButton()
         popup.open(force = true)
     }
@@ -542,6 +636,7 @@ internal class ChatTable(
         private const val MIN_SCROLL_HEIGHT = 60f
         private const val QUICK_PROMPTS_HEIGHT = 44f
         private const val STREAM_UI_THROTTLE_MS = 60L
+        private const val PONDERING_DELAY_MS = 1500L
         private const val KEYBOARD_OPEN_THRESHOLD = 40f
         private const val KEYBOARD_OPEN_CHROME_HEIGHT = 110f
         private const val NORMAL_CHROME_HEIGHT = 260f

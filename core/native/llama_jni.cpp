@@ -1,9 +1,10 @@
 // High-speed JNI bridge connecting JniLlamaCppBridge.kt to llama.cpp on Android (arm64-v8a), iOS (arm64), and Desktop.
-// v1.4.0:
+// v1.3.3:
 // 1. Persistent llama_context across turns + 6-thread big-core pool
-// 2. Sampler-level -INFINITY logit bias on <|channel> and <think> when thinking is disabled (stops Gemma 4 burning tokens on hidden reasoning)
-// 3. Safe KV prefix reuse on non-iSWA models (Qwen 2.5) via llama_memory_seq_rm, with clean full reset on Gemma 4 iSWA
-// 4. UTF-8-safe live token streaming back to Kotlin via TokenSink.onToken(String)
+// 2. Exposes nativeGetChatTemplate() via llama_model_chat_template() so any custom GGUF auto-selects its native prompt format
+// 3. Sampler-level -INFINITY logit bias on thinking tokens (<|channel>, <think>, <|think|>, <|thought|>) when thinking is off
+// 4. Safe KV prefix reuse via llama_memory_seq_rm on full-attention models (Llama 3.2, Gemma 3, Qwen 2.5), clean reset on hybrid/iSWA
+// 5. UTF-8-safe live token streaming back to Kotlin via LlmTokenSink.onToken(String)
 #include <jni.h>
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,10 @@ static bool hasStopMarker(const std::string& out, size_t& cutPos) {
         "<|im_end|>",
         "<end_of_turn>",
         "<|eot_id|>",
+        "<|end|>",
+        "<|endoftext|>",
+        "</s>",
+        "<|tool_call_start|>",
         "\nUser:",
         "\nPlayer:",
         "\nHuman:",
@@ -66,6 +71,21 @@ static std::string stripChannelBlocks(const std::string& raw) {
     size_t strayEnd = s.find("<channel|>");
     if (strayEnd != std::string::npos) {
         s.erase(0, strayEnd + 10);
+    }
+    while (true) {
+        size_t start = s.find("<think>");
+        if (start == std::string::npos) break;
+        size_t end = s.find("</think>", start);
+        if (end != std::string::npos) {
+            s.erase(start, (end + 8) - start);
+        } else {
+            s.erase(start);
+            break;
+        }
+    }
+    size_t strayThinkEnd = s.find("</think>");
+    if (strayThinkEnd != std::string::npos) {
+        s.erase(0, strayThinkEnd + 8);
     }
     return s;
 }
@@ -151,7 +171,7 @@ static jstring generateInternal(
         return env->NewStringUTF("");
     }
 
-    const int tokenCap = (maxTokens > 0 && maxTokens <= 240) ? maxTokens : 160;
+    const int tokenCap = (maxTokens > 0 && maxTokens <= 240) ? maxTokens : 120;
     if (static_cast<int>(tokens.size()) + tokenCap + 16 > holder->contextSize) {
         int maxPromptTokens = std::max(128, holder->contextSize - tokenCap - 16);
         if (static_cast<int>(tokens.size()) > maxPromptTokens) {
@@ -168,7 +188,6 @@ static jstring generateInternal(
         while (commonPrefix < limit && holder->cachedTokens[commonPrefix] == tokens[commonPrefix]) {
             ++commonPrefix;
         }
-        // Keep at least 1 token to decode so logits for the final prompt position are always freshly computed
         if (commonPrefix == tokens.size() && commonPrefix > 0) {
             --commonPrefix;
         }
@@ -189,7 +208,6 @@ static jstring generateInternal(
     const int32_t suffixLen = static_cast<int32_t>(tokens.size() - commonPrefix);
     llama_batch promptBatch = llama_batch_get_one(tokens.data() + commonPrefix, suffixLen);
     if (llama_decode(ctx, promptBatch) != 0) {
-        // Fallback: clear memory and decode full prompt once
         llama_memory_clear(mem, true);
         holder->cachedTokens.clear();
         llama_batch fullBatch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
@@ -207,7 +225,7 @@ static jstring generateInternal(
 
     std::vector<llama_logit_bias> biases;
     if (suppressThoughtChannel) {
-        static const char* thoughtTokens[] = { "<|channel>", "<think>", nullptr };
+        static const char* thoughtTokens[] = { "<|channel>", "<think>", "<|think|>", "<|thought|>", nullptr };
         for (int t = 0; thoughtTokens[t] != nullptr; ++t) {
             llama_token tokBuf[8];
             int n = llama_tokenize(vocab, thoughtTokens[t], std::strlen(thoughtTokens[t]), tokBuf, 8, false, true);
@@ -322,6 +340,18 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
         return 0;
     }
     return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, threads, {}});
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeGetChatTemplate(
+    JNIEnv* env, jclass, jlong handle
+) {
+    auto* holder = reinterpret_cast<UncivLlamaHolder*>(handle);
+    if (!holder || !holder->model) return env->NewStringUTF("");
+    const char* tmpl = llama_model_chat_template(holder->model, nullptr);
+    if (!tmpl) return env->NewStringUTF("");
+    std::string clean = sanitizeUtf8(std::string(tmpl));
+    return env->NewStringUTF(clean.c_str());
 }
 
 JNIEXPORT void JNICALL

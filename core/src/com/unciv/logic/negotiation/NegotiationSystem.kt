@@ -590,7 +590,7 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
         val pairKey = "${ai.civID}>${human.civID}"
         val facts = NegotiationFacts.build(manager, ai.civID, human.civID)
         val chronicle = ChatStore.chronicleFor(gameInfo.gameId, gameInfo.chatData, pairKey, ::newSession)
-        val initialProfile = LeaderProfiles.of(ai, human, chronicle)
+        val initialProfile = LeaderProfiles.of(ai, human, chronicle, playerText)
         val tracker = ChatStore.trackerFor(gameInfo.gameId, gameInfo.chatData, pairKey, ::newSession)
         val tone = tracker.analyze(playerText, initialProfile, facts, gameInfo.turns, semanticHint)
         val denouncedNow = applyToneOpinionAndConsequences(ai, human, pairKey, tone)
@@ -627,7 +627,7 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             evaluateIntelligence(ai, human, playerText, majorThirdCivs)
         } else null
 
-        val updatedProfile = LeaderProfiles.of(ai, human, chronicle)
+        val updatedProfile = LeaderProfiles.of(ai, human, chronicle, playerText)
         saveChatData()
         return PreparedChatTurn(updatedProfile, facts, tone, proposal, classicAssessment, execTrade, intelReport, denouncedNow)
     }

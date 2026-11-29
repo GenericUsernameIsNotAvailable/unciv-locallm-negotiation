@@ -37,7 +37,12 @@ internal object LeaderProfiles {
     private const val MAX_REASONS = 4
     private const val MAX_ENEMIES = 3
 
-    fun of(ai: Civilization, human: Civilization, recordedChronicle: List<String> = emptyList()): LeaderProfile {
+    fun of(
+        ai: Civilization,
+        human: Civilization,
+        recordedChronicle: List<String> = emptyList(),
+        playerText: String = ""
+    ): LeaderProfile {
         val personality = ai.getPersonality()
         val traits = PersonalityValue.entries
             .filter { personality[it] >= STRONG_TRAIT }
@@ -76,7 +81,9 @@ internal object LeaderProfiles {
             playerLeaderName = human.nation.leaderName.ifBlank { human.civName }.tr(hideIcons = true),
             playerNationName = human.civName.tr(hideIcons = true),
             history = history,
-            voiceStyle = describeVoiceStyle(personality, relationship, atWar, hasRecentWarOrTension)
+            voiceStyle = describeVoiceStyle(personality, relationship, atWar, hasRecentWarOrTension),
+            thirdPartyOpinions = buildThirdPartyOpinions(ai, human, playerText),
+            ponderingLines = buildPonderingLines(personality, relationship, atWar, hasRecentWarOrTension)
         )
     }
 
@@ -198,6 +205,100 @@ internal object LeaderProfiles {
     }
 
     /**
+     * Builds the AI leader's actual in-game opinion of other major civilizations (prioritising any nation
+     * mentioned in [playerText]) so leaders never recite real-world Wikipedia essays about Carthage, Siam, etc.
+     */
+    private fun buildThirdPartyOpinions(ai: Civilization, human: Civilization, playerText: String): List<String> {
+        val lowerText = playerText.lowercase()
+        val otherMajors = ai.gameInfo.civilizations.filter { it.isMajorCiv && !it.isDefeated() && it != ai && it != human }
+        val mentioned = otherMajors.filter { other ->
+            val civName = other.civName.tr(hideIcons = true).lowercase()
+            val leaderName = other.nation.leaderName.tr(hideIcons = true).lowercase()
+            lowerText.isNotBlank() &&
+                ((civName.length >= 3 && lowerText.contains(civName)) ||
+                    (leaderName.length >= 3 && lowerText.contains(leaderName)))
+        }
+        val mutuallyKnown = otherMajors.filter { ai.knows(it) && human.knows(it) && it !in mentioned }
+        val ordered = (mentioned + mutuallyKnown).take(4)
+
+        return ordered.mapNotNull { other ->
+            val name = other.civName.tr(hideIcons = true)
+            val leader = other.nation.leaderName.tr(hideIcons = true)
+            if (!ai.knows(other)) {
+                if (other in mentioned) "$name: You have not yet met $name and know nothing of them."
+                else null
+            } else {
+                val dm = ai.getDiplomacyManager(other)
+                val status = when {
+                    ai.isAtWarWith(other) -> "At War"
+                    dm?.hasFlag(DiplomacyFlags.DefensivePact) == true -> "Defensive Pact Ally"
+                    dm?.hasFlag(DiplomacyFlags.DeclarationOfFriendship) == true -> "Declared Friend"
+                    dm?.hasFlag(DiplomacyFlags.Denunciation) == true -> "Denounced Rival"
+                    else -> dm?.relationshipLevel()?.name ?: "Neutral"
+                }
+                val topReason = dm?.diplomaticModifiers?.entries.orEmpty()
+                    .filter { abs(it.value) >= 5f }
+                    .maxByOrNull { abs(it.value) }
+                    ?.let { DiplomaticModifiers.safeValueOf(it.key)?.text?.tr(hideIcons = true) }
+                    ?.takeIf { '[' !in it }
+                if (topReason != null) {
+                    "$name ($leader): $status (key feeling: ${LeaderProfile.perspectiveReason(topReason)})."
+                } else {
+                    "$name ($leader): $status."
+                }
+            }
+        }
+    }
+
+    /**
+     * Brief personality- and relationship-matched pondering beats shown transiently ONLY if generation takes >1.5s.
+     * Never saved to transcript or fed back into LLM context.
+     */
+    internal fun buildPonderingLines(
+        personality: Personality,
+        relationship: String,
+        atWar: Boolean,
+        hasRecentWarOrTension: Boolean
+    ): List<String> {
+        val isWarm = !atWar && (relationship == "Ally" || relationship == "Friend" || relationship == "Favorable")
+        val isHostile = atWar || relationship == "Enemy" || relationship == "Unforgivable"
+        return when {
+            isHostile -> listOf(
+                "You speak boldly... give me a moment to decide how to answer that.",
+                "Hmm... hold your tongue a moment while I weigh your nerve."
+            )
+            personality[PersonalityValue.DeclareWar] >= 7f || personality[PersonalityValue.Aggressive] >= 7f -> listOf(
+                "Hold a moment - let me take the measure of what you just said.",
+                "Hmm... let me weigh your words before I answer."
+            )
+            personality[PersonalityValue.Science] >= 7f -> listOf(
+                "An interesting remark... give me a moment to consider it.",
+                "Hmm... let me examine what you are really asking."
+            )
+            personality[PersonalityValue.Faith] >= 7f -> listOf(
+                "Pause a moment... let me reflect on your words.",
+                "Give me a quiet moment to weigh your meaning."
+            )
+            personality[PersonalityValue.Commerce] >= 7f || personality[PersonalityValue.Gold] >= 7f || personality[PersonalityValue.Diplomacy] >= 7f ->
+                if (hasRecentWarOrTension) listOf(
+                    "Hmm... let me weigh your words carefully, given our recent history.",
+                    "A moment, please - I prefer to measure my answer carefully."
+                ) else listOf(
+                    "Hmm... let me weigh your words a moment.",
+                    "Give me a moment to consider what you bring to my court."
+                )
+            isWarm -> listOf(
+                "Give me a moment, my friend - let me think on that.",
+                "Hmm... an interesting thought. Let me weigh it a moment."
+            )
+            else -> listOf(
+                "Hmm... give me a moment to weigh your words.",
+                "Let me consider that for a moment before I answer."
+            )
+        }
+    }
+
+    /**
      * Why the leader feels as it does: the game's own opinion modifiers, strongest first. Their texts are already
      * written in the leader's voice ("You declared war on us!", "We appreciate your gifts"), as the diplomacy screen shows.
      */
@@ -260,12 +361,15 @@ object PlatformLlm {
 
 object LlmSettings {
     const val DEFAULT_URL = "http://localhost:11434/v1"
-    const val DEFAULT_MODEL = "gemma4:e2b"
+    const val DEFAULT_MODEL = MobileModelSpec.RECOMMENDED_DEFAULT_TAG
     private const val SETTINGS_FILE_NAME = "llm-settings.properties"
     private const val KEY_SELECTED_MODEL = "selectedModel"
 
     private val settingsLock = Any()
+    private val autoDownloadLock = Any()
     @Volatile private var loadedSettingsDir: String? = null
+    @Volatile private var autoDownloadAttemptedDir: String? = null
+    @Volatile private var autoDownloadingNow: Boolean = false
 
     /** Set from the console, Settings -> AI Models, or the in-game Model popup. Persisted via [selectModel]. */
     @Volatile var modelOverride: String? = null
@@ -273,7 +377,7 @@ object LlmSettings {
     /** Set from the console or the in-game Model popup so mobile/iPad devices can point to a PC on Wi-Fi. */
     @Volatile var urlOverride: String? = null
 
-    /** Default to "none" so thinking models (like Gemma 4) answer immediately on both desktop and mobile. */
+    /** Default to "none" so thinking models skip hidden reasoning and answer quickly on mobile and desktop. */
     @Volatile var reasoningEffort: String? = "none"
 
     /** When true, free-form messages that do not match a fast regex are interpreted semantically by the LLM. */
@@ -290,7 +394,8 @@ object LlmSettings {
     val onDeviceBackend = OnDeviceLlmBackend(
         bridgeProvider = { PlatformLlm.nativeBridge },
         modelManager = modelManager,
-        selectedSpec = { MobileModelSpec.byIdOrDefault(current().model) }
+        selectedSpec = { defaultModelSpec() },
+        fallbackSpecProvider = { fallbackModelSpec() }
     )
 
     private fun ensurePersistedSettingsLoaded() {
@@ -316,7 +421,7 @@ object LlmSettings {
         }
     }
 
-    /** Selects [modelTagOrId] as the active model and persists it so it survives app restarts. */
+    /** Selects [modelTagOrId] as the user's persistent ★ Default model (separate from the ⚡ Fastest Fallback). */
     fun selectModel(modelTagOrId: String) {
         val trimmed = modelTagOrId.trim()
         if (trimmed.isEmpty()) return
@@ -350,7 +455,51 @@ object LlmSettings {
         )
     }
 
+    /** The user's chosen ★ Default model spec (built-in or custom local GGUF). */
+    fun defaultModelSpec(): MobileModelSpec {
+        val configured = current().model
+        return modelManager.findByIdOrTag(configured) ?: MobileModelSpec.byIdOrDefault(configured)
+    }
+
+    /** The fastest lightweight model (~730 MB) used automatically if the user's ★ Default is not downloaded or fails. */
+    fun fallbackModelSpec(): MobileModelSpec = MobileModelSpec.fallbackSpec()
+
+    fun isDefaultModel(spec: MobileModelSpec): Boolean {
+        val def = defaultModelSpec()
+        return def.id.equals(spec.id, ignoreCase = true) ||
+            def.fileName.equals(spec.fileName, ignoreCase = true) ||
+            def.ollamaTag.equals(spec.ollamaTag, ignoreCase = true)
+    }
+
+    fun isFallbackModel(spec: MobileModelSpec): Boolean =
+        spec.id.equals(MobileModelSpec.FASTEST_FALLBACK_ID, ignoreCase = true)
+
     fun isUsingOnDevice(): Boolean = preferOnDevice && PlatformLlm.nativeBridge != null
+
+    /**
+     * Automatically downloads ONLY the fastest fallback model (`LFM2.5 1.2B`, ~730 MB) when ZERO models are
+     * currently downloaded on disk, keeping storage footprint minimal. Never auto-downloads larger models.
+     */
+    fun ensureFastestFallbackDownloadedIfNone(
+        onProgress: (downloadedMb: Int, totalMb: Int) -> Unit = { _, _ -> }
+    ): Boolean {
+        if (modelManager.downloadedModels().isNotEmpty()) return false
+        val dirKey = try { modelManager.modelsDir().absolutePath } catch (_: Throwable) { "" }
+        synchronized(autoDownloadLock) {
+            if (modelManager.downloadedModels().isNotEmpty()) return false
+            if (autoDownloadAttemptedDir == dirKey && dirKey.isNotEmpty()) return false
+            autoDownloadAttemptedDir = dirKey
+            autoDownloadingNow = true
+            return try {
+                modelManager.download(fallbackModelSpec(), onProgress)
+                true
+            } catch (_: Throwable) {
+                false
+            } finally {
+                autoDownloadingNow = false
+            }
+        }
+    }
 
     /** Starts or verifies the local background neural language model when ChatTable opens. */
     fun warmUpBackgroundModel(): String {
@@ -359,27 +508,31 @@ object LlmSettings {
             return statusDescription()
         }
         val cfg = current()
+        val (effectiveSpec, _) = onDeviceBackend.resolveActiveSpec()
         BackgroundLlmRunner.ensureRunning(
             configuredBaseUrl = cfg.baseUrl,
-            spec = MobileModelSpec.byIdOrDefault(cfg.model),
+            spec = effectiveSpec,
             modelManager = modelManager
         )
         return statusDescription()
     }
 
     fun statusDescription(): String {
-        val spec = MobileModelSpec.byIdOrDefault(current().model)
-        val downloaded = modelManager.isDownloaded(spec)
+        val (activeSpec, usingFallback) = onDeviceBackend.resolveActiveSpec()
+        val downloaded = modelManager.isDownloaded(activeSpec)
         val bridge = PlatformLlm.nativeBridge
+        val roleTag = if (usingFallback) "Fastest Fallback" else "Default"
         return when {
+            autoDownloadingNow ->
+                "Downloading fastest model (${fallbackModelSpec().ollamaTag})..."
             preferOnDevice && bridge != null ->
-                "On-Device (${bridge.runtimeName}, ${spec.id}, ${if (downloaded) "ready" else "download required"})"
+                "On-Device (${activeSpec.ollamaTag} [$roleTag], ${if (downloaded) "ready" else "not downloaded"})"
             BackgroundLlmRunner.managedStatusLabel != null ->
                 BackgroundLlmRunner.managedStatusLabel!!
             downloaded ->
-                "Local GGUF (${spec.id} — auto-starts in background)"
+                "Local GGUF (${activeSpec.ollamaTag} [$roleTag] - auto-starts)"
             else ->
-                "Local Model (${current().model} — auto-managed in background)"
+                "Local Model (${current().model} - open AI Model Setup)"
         }
     }
 
@@ -394,12 +547,13 @@ object LlmSettings {
         override fun generate(request: com.unciv.logic.commitments.llm.LlmRequest): com.unciv.logic.commitments.llm.LlmResponse {
             if (isUsingOnDevice()) return onDeviceBackend.generate(request)
             val cfg = current()
+            val (effectiveSpec, _) = onDeviceBackend.resolveActiveSpec()
             val activeUrl = BackgroundLlmRunner.ensureRunning(
                 configuredBaseUrl = cfg.baseUrl,
-                spec = MobileModelSpec.byIdOrDefault(cfg.model),
+                spec = effectiveSpec,
                 modelManager = modelManager
             )
-            return OpenAiCompatibleBackend(activeUrl, cfg.model, cfg.apiKey).generate(request)
+            return OpenAiCompatibleBackend(activeUrl, effectiveSpec.ollamaTag, cfg.apiKey).generate(request)
         }
     }
 
