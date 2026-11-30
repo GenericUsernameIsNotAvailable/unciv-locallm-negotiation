@@ -1,16 +1,19 @@
 // High-speed JNI bridge connecting JniLlamaCppBridge.kt to llama.cpp on Android (arm64-v8a), iOS (arm64), and Desktop.
-// v1.3.3:
-// 1. Persistent llama_context across turns + 6-thread big-core pool
-// 2. Exposes nativeGetChatTemplate() via llama_model_chat_template() so any custom GGUF auto-selects its native prompt format
-// 3. Sampler-level -INFINITY logit bias on thinking tokens (<|channel>, <think>, <|think|>, <|thought|>) when thinking is off
-// 4. Safe KV prefix reuse via llama_memory_seq_rm on full-attention models (Llama 3.2, Gemma 3, Qwen 2.5), clean reset on hybrid/iSWA
-// 5. UTF-8-safe live token streaming back to Kotlin via LlmTokenSink.onToken(String)
+// v1.3.4:
+// 1. Persistent llama_context across turns + big.LITTLE performance-core detection (separate decode & batch-prefill thread counts)
+// 2. nativePrePrefill() warms the KV cache with the leader's system prompt on chat open so message #1 is as fast as message #3
+// 3. nativeGetChatTemplate() via llama_model_chat_template() so any custom GGUF auto-selects its native prompt format
+// 4. Sampler-level -INFINITY logit bias on thinking tokens (<|channel>, <think>, <|think|>, <|thought|>) when thinking is off
+// 5. Safe KV prefix reuse via llama_memory_seq_rm on full-attention models, clean reset on hybrid/iSWA
+// 6. UTF-8-safe live token streaming back to Kotlin via LlmTokenSink.onToken(String)
 #include <jni.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "llama.h"
 
@@ -18,15 +21,57 @@ struct UncivLlamaHolder {
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
     int contextSize = 2048;
-    int nThreads = 6;
+    int nThreadsDecode = 4;
+    int nThreadsBatch = 6;
     std::vector<llama_token> cachedTokens;
 };
 
-static int computeOptimalThreads() {
+static int clampInt(int v, int lo, int hi) {
+    return std::min(std::max(v, lo), hi);
+}
+
+static std::pair<int, int> computeOptimalThreadCounts() {
     unsigned int hw = std::thread::hardware_concurrency();
-    if (hw >= 8) return 6;
-    if (hw >= 4) return static_cast<int>(hw);
-    return 4;
+    if (hw <= 4) {
+        int t = std::max(2, static_cast<int>(hw));
+        return std::make_pair(t, t);
+    }
+
+    std::vector<long long> freqs;
+    freqs.reserve(hw);
+    for (unsigned int i = 0; i < hw && i < 32; ++i) {
+        long long val = 0;
+        std::ifstream cap("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpu_capacity");
+        if (cap >> val && val > 0) {
+            freqs.push_back(val);
+            continue;
+        }
+        std::ifstream freq("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
+        if (freq >> val && val > 0) {
+            freqs.push_back(val);
+        }
+    }
+
+    int decodeThreads = 4;
+    int batchThreads = std::min(static_cast<int>(hw) - 1, 8);
+
+    if (freqs.size() >= 4) {
+        long long maxVal = *std::max_element(freqs.begin(), freqs.end());
+        int perfCores = 0;
+        for (size_t i = 0; i < freqs.size(); ++i) {
+            if (freqs[i] * 10 >= maxVal * 7) ++perfCores;
+        }
+        if (perfCores >= 2) {
+            decodeThreads = clampInt(perfCores, 2, 6);
+        } else {
+            decodeThreads = clampInt(static_cast<int>(hw) / 2, 4, 6);
+        }
+        batchThreads = clampInt(static_cast<int>(hw) - 1, decodeThreads, 8);
+    } else {
+        decodeThreads = (hw >= 8) ? 6 : static_cast<int>(hw);
+        batchThreads = clampInt(static_cast<int>(hw) - 1, decodeThreads, 8);
+    }
+    return std::make_pair(decodeThreads, batchThreads);
 }
 
 static bool hasStopMarker(const std::string& out, size_t& cutPos) {
@@ -90,8 +135,6 @@ static std::string stripChannelBlocks(const std::string& raw) {
     return s;
 }
 
-// Extracts the longest valid UTF-8 prefix from `pending` (keeping incomplete trailing bytes for the next token).
-// Prevents Android ART CheckJNI crashes from passing split multi-byte UTF-8 pieces to NewStringUTF.
 static std::string extractValidUtf8Prefix(std::string& pending) {
     size_t i = 0;
     const size_t n = pending.size();
@@ -325,21 +368,23 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
     if (!model) return 0;
 
     int ctxLen = contextSize > 0 ? contextSize : 2048;
-    int threads = computeOptimalThreads();
+    std::pair<int, int> threads = computeOptimalThreadCounts();
+    int decodeThreads = threads.first;
+    int batchThreads = threads.second;
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = ctxLen;
     cparams.n_batch = ctxLen;
     cparams.n_ubatch = 512;
-    cparams.n_threads = threads;
-    cparams.n_threads_batch = threads;
+    cparams.n_threads = decodeThreads;
+    cparams.n_threads_batch = batchThreads;
 
     llama_context* ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
         llama_model_free(model);
         return 0;
     }
-    return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, threads, {}});
+    return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, decodeThreads, batchThreads, {}});
 }
 
 JNIEXPORT jstring JNICALL
@@ -352,6 +397,43 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeGetChatTemplate(
     if (!tmpl) return env->NewStringUTF("");
     std::string clean = sanitizeUtf8(std::string(tmpl));
     return env->NewStringUTF(clean.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativePrePrefill(
+    JNIEnv* env, jclass, jlong handle, jstring promptPrefixJ
+) {
+    auto* holder = reinterpret_cast<UncivLlamaHolder*>(handle);
+    if (!holder || !holder->model || !holder->ctx) return;
+
+    const char* chars = env->GetStringUTFChars(promptPrefixJ, nullptr);
+    std::string prefix(chars);
+    env->ReleaseStringUTFChars(promptPrefixJ, chars);
+    if (prefix.empty()) return;
+
+    const llama_vocab* vocab = llama_model_get_vocab(holder->model);
+    const int n_tok = -llama_tokenize(vocab, prefix.c_str(), prefix.size(), nullptr, 0, true, true);
+    if (n_tok <= 0) return;
+
+    std::vector<llama_token> tokens(n_tok);
+    if (llama_tokenize(vocab, prefix.c_str(), prefix.size(), tokens.data(), tokens.size(), true, true) < 0) return;
+    int maxPrefix = std::max(128, holder->contextSize - 256);
+    if (static_cast<int>(tokens.size()) > maxPrefix) tokens.resize(maxPrefix);
+
+    if (holder->cachedTokens.size() >= tokens.size() &&
+        std::equal(tokens.begin(), tokens.end(), holder->cachedTokens.begin())) {
+        return;
+    }
+
+    llama_context* ctx = holder->ctx;
+    llama_memory_t mem = llama_get_memory(ctx);
+    llama_memory_clear(mem, true);
+    holder->cachedTokens.clear();
+
+    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
+    if (llama_decode(ctx, batch) == 0) {
+        holder->cachedTokens = std::move(tokens);
+    }
 }
 
 JNIEXPORT void JNICALL

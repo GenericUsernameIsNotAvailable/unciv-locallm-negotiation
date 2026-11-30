@@ -12,13 +12,16 @@ import com.badlogic.gdx.scenes.scene2d.ui.Value
 import com.badlogic.gdx.utils.Align
 import com.unciv.logic.civilization.Civilization
 import com.unciv.logic.commitments.DealDraft
+import com.unciv.logic.commitments.llm.ChatPromptBuilder
 import com.unciv.logic.commitments.llm.ChatSession
 import com.unciv.logic.commitments.llm.ClassicTradeAssessment
 import com.unciv.logic.commitments.llm.ManipulationSignal
 import com.unciv.logic.commitments.llm.MessageToneAnalysis
+import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.event.EventBus
 import com.unciv.logic.negotiation.ChatStore
 import com.unciv.logic.negotiation.LlmSettings
+import com.unciv.logic.negotiation.PlatformLlm
 import com.unciv.logic.negotiation.PreparedChatTurn
 import com.unciv.logic.trade.Trade
 import com.unciv.ui.components.extensions.addSeparator
@@ -35,27 +38,27 @@ import com.unciv.ui.screens.basescreen.UncivStage
 import com.unciv.utils.Concurrency
 import com.unciv.utils.launchOnGLThread
 import com.unciv.utils.withGLContext
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * A text conversation with an AI leader, shown on the right side of the diplomacy screen.
- * Supports binding Commitment Deal cards, Classic Trade cards synced with [TradeTable],
- * live token streaming, zero-pollution 1.5s pondering beats, hybrid Civ 5 quick-prompt chips,
- * and dynamic mobile keyboard layout.
- */
 internal class ChatTable(
     private val diplomacyScreen: DiplomacyScreen,
     private val aiCiv: Civilization
 ) : Table(BaseScreen.skin) {
+
+    private data class QuickPromptSpec(
+        val id: String,
+        val label: String,
+        val template: String,
+        val targetCivName: String? = null
+    )
+
     private val humanCiv = diplomacyScreen.viewingCiv
     private val negotiation = humanCiv.gameInfo.negotiation
     private val session: ChatSession = negotiation.chatWith(aiCiv, humanCiv)
     private val leaderName = aiCiv.nation.leaderName.ifEmpty { aiCiv.civName }
-    private val chatWidth: Float = diplomacyScreen.rightSideLabelWidth()
-        .takeIf { it >= 280f }
-        ?.coerceIn(300f, MAX_CHAT_WIDTH)
-        ?: DEFAULT_CHAT_WIDTH
+    private var chatWidth: Float = computeChatWidth()
 
     private val transcriptTable = Table().apply { defaults().pad(4f).left() }
     private val scrollPane = ScrollPane(transcriptTable, BaseScreen.skin).apply {
@@ -70,13 +73,16 @@ internal class ChatTable(
         setFadeScrollBars(true)
         setScrollingDisabled(false, true)
     }
-    private val input = UncivTextField("Say something or pick a prompt above")
+    private val input = UncivTextField("Tap a chip for instant reply, edit it, or type freely")
     private val sendButton = "Send".toTextButton()
+    private val rotateButton = LlmSettings.chatOrientationMode().displayLabel.toTextButton()
     private val bottomRow = Table().apply { defaults().pad(5f) }
 
     private val modelLabelCell: Cell<Label>
     private val scrollPaneCell: Cell<ScrollPane>
+    private val dealCardCell: Cell<Table>
     private val quickPromptsCell: Cell<ScrollPane>
+    private val inputCell: Cell<UncivTextField>
     private val bottomRowCell: Cell<Table>
 
     private val events = EventBus.EventReceiver()
@@ -89,11 +95,11 @@ internal class ChatTable(
     private var streamingLineLabel: Label? = null
     /** UI-only pondering beat shown when reply takes >1.5s; NEVER stored in ChatSession or sent to the LLM. */
     private var activePonderingPrefix: String? = null
+    private var lastSelectedChip: QuickPromptSpec? = null
     private var pendingDeal: DealDraft? = null
     private var pendingClassicTrade: Trade? = null
     private var pendingClassicAccepted: Boolean = false
-    /** Shown only for the latest turn right below the newest reply, then cleared on the next message. */
-    private val latestTurnNotices = ArrayList<String>()
+    private val latestTurnNotices = ArrayList<Pair<String, Color>>()
 
     init {
         top()
@@ -104,19 +110,30 @@ internal class ChatTable(
         addSeparator()
         scrollPaneCell = add(scrollPane).colspan(2).width(chatWidth).minHeight(MIN_SCROLL_HEIGHT).expandY().fillY().padTop(5f)
         row()
-        add(dealCardWrapper).colspan(2).width(chatWidth).padTop(4f).row()
+        dealCardCell = add(dealCardWrapper).colspan(2).width(chatWidth).padTop(4f)
+        row()
         rebuildQuickPrompts()
         quickPromptsCell = add(quickPromptsScroll).colspan(2).width(chatWidth).height(QUICK_PROMPTS_HEIGHT).padTop(4f)
         row()
-        add(input).width(chatWidth - SEND_BUTTON_WIDTH - 10f).padTop(4f)
+        inputCell = add(input).width(chatWidth - SEND_BUTTON_WIDTH - 10f).padTop(4f)
         add(sendButton).width(SEND_BUTTON_WIDTH).padLeft(10f).padTop(4f).row()
 
         bottomRow.add("Back".toTextButton().apply {
-            onClick { diplomacyScreen.updateRightSide(aiCiv) }
+            onClick {
+                PlatformLlm.applyChatOrientation(inChat = false)
+                diplomacyScreen.updateRightSide(aiCiv)
+            }
         })
         bottomRow.add("AI Model Setup".toTextButton().apply {
             onClick { openModelSetupPopup() }
         })
+        rotateButton.onClick {
+            val nextMode = LlmSettings.chatOrientationMode().next()
+            LlmSettings.setChatOrientationMode(nextMode)
+            rotateButton.setText(nextMode.displayLabel)
+            PlatformLlm.applyChatOrientation(inChat = true)
+        }
+        bottomRow.add(rotateButton)
         bottomRowCell = add(bottomRow).colspan(2).padTop(6f)
         row()
 
@@ -138,11 +155,14 @@ internal class ChatTable(
             applyVisibleArea(it.visibleArea)
         }
 
+        PlatformLlm.applyChatOrientation(inChat = true)
         refresh()
         applyVisibleArea(lastVisibleArea)
 
+        val (initialProfile, initialFacts) = negotiation.chatContext(aiCiv, humanCiv)
+        val staticSystemPrompt = ChatPromptBuilder.systemPrompt(initialProfile, initialFacts)
+
         Concurrency.run("Warmup local LLM") {
-            // Auto-download ONLY the fastest fallback model (~730 MB) if zero models exist on disk.
             if (LlmSettings.isUsingOnDevice() && LlmSettings.modelManager.downloadedModels().isEmpty()) {
                 val fallback = LlmSettings.fallbackModelSpec()
                 launchOnGLThread {
@@ -155,20 +175,33 @@ internal class ChatTable(
                 }
             }
             LlmSettings.warmUpBackgroundModel()
+            LlmSettings.prePrefillSystemPrompt(staticSystemPrompt)
             launchOnGLThread {
                 modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
             }
         }
     }
 
+    private fun computeChatWidth(): Float {
+        val stageW = diplomacyScreen.stage.width
+        val stageH = diplomacyScreen.stage.height
+        if (stageH > stageW && stageW >= 280f) {
+            return (stageW - 24f).coerceIn(300f, MAX_CHAT_WIDTH)
+        }
+        return diplomacyScreen.rightSideLabelWidth()
+            .takeIf { it >= 280f }
+            ?.coerceIn(300f, MAX_CHAT_WIDTH)
+            ?: DEFAULT_CHAT_WIDTH
+    }
+
     override fun setStage(newStage: Stage?) {
         super.setStage(newStage)
         if (newStage == null) {
             events.stopReceiving()
+            PlatformLlm.applyChatOrientation(inChat = false)
         }
     }
 
-    /** Builds context-aware Civ 5 style diplomatic prompt chips that fill the input box for instant send or editing. */
     private fun rebuildQuickPrompts() {
         quickPromptsTable.clear()
         val atWar = humanCiv.isAtWarWith(aiCiv)
@@ -176,30 +209,31 @@ internal class ChatTable(
             .firstOrNull { it.isMajorCiv && !it.isDefeated() && it != aiCiv && it != humanCiv }
             ?.civName
 
-        val prompts = buildList<Pair<String, String>> {
+        val prompts = buildList {
             if (atWar) {
-                add("Make Peace" to "Let us make peace.")
-                add("Peace + Gold" to "Give me 100 gold for peace.")
-                add("Demand Surrender" to "Your forces are beaten. Will you agree to peace?")
+                add(QuickPromptSpec("make_peace", "Make Peace", "Let us make peace."))
+                add(QuickPromptSpec("peace_gold", "Peace + Gold", "Give me 100 gold for peace."))
+                add(QuickPromptSpec("demand_surrender", "Demand Surrender", "Your forces are beaten. Will you agree to peace?"))
             } else {
-                add("Non-Aggression" to "Let us sign a Non-Aggression Pact for 20 turns.")
-                add("Offer Trade" to "I offer 100 gold for one of your luxury resources.")
-                add("Open Borders" to "I offer Open Borders for your Open Borders.")
-                add("Border Warning" to "Stop settling cities near my borders.")
+                add(QuickPromptSpec("non_aggression", "Non-Aggression", "Let us sign a Non-Aggression Pact for 20 turns."))
+                add(QuickPromptSpec("offer_trade", "Offer Trade", "I offer 100 gold for one of your luxury resources."))
+                add(QuickPromptSpec("open_borders", "Open Borders", "I offer Open Borders for your Open Borders."))
+                add(QuickPromptSpec("border_warning", "Border Warning", "Stop settling cities near my borders."))
                 if (firstRival != null) {
-                    add("Ask: $firstRival" to "What do you think of $firstRival?")
-                    add("Joint War" to "Will you join me in war against $firstRival?")
+                    add(QuickPromptSpec("ask_rival", "Ask: $firstRival", "What do you think of $firstRival?", firstRival))
+                    add(QuickPromptSpec("joint_war", "Joint War", "Will you join me in war against $firstRival?", firstRival))
                 }
             }
         }
 
-        for ((label, template) in prompts) {
-            val chip = label.toTextButton().apply {
+        for (spec in prompts) {
+            val chip = spec.label.toTextButton().apply {
                 pad(4f, 8f, 4f, 8f)
                 onClick {
                     if (!waitingForReply && !input.isDisabled) {
-                        input.text = template
-                        input.cursorPosition = template.length
+                        lastSelectedChip = spec
+                        input.text = spec.template
+                        input.cursorPosition = spec.template.length
                         diplomacyScreen.stage.keyboardFocus = input
                     }
                 }
@@ -210,6 +244,15 @@ internal class ChatTable(
 
     private fun applyVisibleArea(visibleArea: Rectangle) {
         lastVisibleArea = Rectangle(visibleArea)
+        val newWidth = computeChatWidth()
+        if (kotlin.math.abs(newWidth - chatWidth) > 8f) {
+            chatWidth = newWidth
+            scrollPaneCell.width(chatWidth)
+            dealCardCell.width(chatWidth)
+            quickPromptsCell.width(chatWidth)
+            inputCell.width(chatWidth - SEND_BUTTON_WIDTH - 10f)
+        }
+
         val stageHeight = diplomacyScreen.stage.height.takeIf { it > 0f } ?: 600f
         val keyboardInset = visibleArea.y.coerceAtLeast(0f)
         val topInset = (stageHeight - (visibleArea.y + visibleArea.height)).coerceAtLeast(0f)
@@ -264,6 +307,8 @@ internal class ChatTable(
     private fun send() {
         val text = input.text.trim()
         if (text.isEmpty() || waitingForReply || negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) return
+        val matchedChip = lastSelectedChip?.takeIf { it.template.equals(text, ignoreCase = true) }
+        lastSelectedChip = null
         input.text = ""
         pendingDeal = null
         pendingClassicTrade = null
@@ -271,6 +316,16 @@ internal class ChatTable(
         latestTurnNotices.clear()
         session.say(text)
         negotiation.saveChatData()
+
+        // True Hybrid Fast-Path: unedited quick-prompt chip bypasses LLM (<50 ms Civ 5/6 speed)
+        if (matchedChip != null) {
+            val prepared = negotiation.prepareChatTurn(aiCiv, humanCiv, text, semanticHint = null)
+            val instantText = negotiation.buildInstantHybridReply(aiCiv, prepared, matchedChip.id, matchedChip.targetCivName)
+            session.addLeaderInitiative(instantText)
+            applyTurnPostState(prepared, reply = ChatSession.Reply.Said(instantText))
+            return
+        }
+
         waitingForReply = true
         val turnSeq = activeTurnSeq.incrementAndGet()
         val firstTokenArrived = AtomicBoolean(false)
@@ -287,8 +342,6 @@ internal class ChatTable(
         }
         var lastStreamUiUpdateMs = 0L
 
-        // Adaptive 1.5s pondering beat: fires ONLY if the model has not emitted any tokens after 1.5s.
-        // Kept purely in UI state so it uses ZERO context tokens on future turns.
         Concurrency.run("Leader pondering timer") {
             try {
                 Thread.sleep(PONDERING_DELAY_MS)
@@ -318,7 +371,7 @@ internal class ChatTable(
                 reply = session.reply(
                     profile = p.profile,
                     facts = p.facts,
-                    toneNote = p.tone.promptNote,
+                    toneNote = p.effectiveToneNote,
                     proposalDirective = p.directive,
                     proposalAccepted = p.allowsAgreement,
                     onStreamText = { partial ->
@@ -343,45 +396,60 @@ internal class ChatTable(
                 launchOnGLThread {
                     waitingForReply = false
                     streamingLineLabel = null
-                    val p = prepared
-                    if (p != null) {
-                        describeToneConsequence(p.tone, p.denouncedNow)?.let { latestTurnNotices += it }
-                        p.intelReport?.uiNotice?.let { latestTurnNotices += it }
-                    }
-                    diplomacyScreen.updateLeftSideTable(aiCiv)
-                    negotiation.saveChatData()
-                    rebuildQuickPrompts()
-                    modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
-
-                    if (p?.tone?.walkedOut == true || negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) {
-                        lockAudienceForTurn()
-                    } else {
-                        sendButton.enable()
-                        val acceptedDraft = p?.confirmableCommitmentDraft
-                        val classicTrade = p?.executableTrade
-                        val classicCanConfirm = p?.classicTrade is ClassicTradeAssessment.Accepted ||
-                            p?.classicTrade is ClassicTradeAssessment.Counteroffered
-                        if (acceptedDraft != null) {
-                            pendingDeal = acceptedDraft
-                            pendingClassicTrade = null
-                        } else if (classicTrade != null) {
-                            pendingClassicTrade = classicTrade
-                            pendingClassicAccepted = classicCanConfirm
-                            pendingDeal = null
-                        }
-                    }
-                    val failureReason = (reply as? ChatSession.Reply.Failed)?.reason
-                    // Never show raw "(The leader said nothing usable)" in live play; only surface real runtime/download errors.
-                    if (failureReason != null && failureReason.contains("nothing usable", ignoreCase = true)) {
-                        activePonderingPrefix = null
-                        session.addLeaderInitiative("State your business plainly, and ${aiCiv.civName} shall answer.")
-                        negotiation.saveChatData()
-                        refresh(failure = null)
-                    } else {
-                        refresh(failure = failureReason)
-                    }
+                    applyTurnPostState(prepared, reply)
                 }
             }
+        }
+    }
+
+    private fun applyTurnPostState(prepared: PreparedChatTurn?, reply: ChatSession.Reply?) {
+        val pairKey = "${aiCiv.civID}>${humanCiv.civID}"
+        if (prepared != null) {
+            describeToneConsequence(prepared.tone, prepared.denouncedNow)?.let { latestTurnNotices += it to Color.GOLD }
+            prepared.persuasion?.let { pRes ->
+                val color = if (pRes.backfired) Color.SALMON else Color.CYAN
+                latestTurnNotices += pRes.uiNotice to color
+            }
+            prepared.bluffConfrontedNotice?.let { latestTurnNotices += it to Color.LIME }
+            prepared.intelReport?.uiNotice?.let { latestTurnNotices += it to Color.GOLD }
+        }
+        val saidReply = reply as? ChatSession.Reply.Said
+        if (saidReply?.trackedVerbalBluff == true) {
+            ChatStore.recordVerbalBluff(pairKey, saidReply.text.take(120))
+            latestTurnNotices += "[Unbound Verbal Promise Tracked: $leaderName agreed verbally without signing a formal treaty - they may be bluffing! Ask for a formal deal or call out their deceit later.]" to Color.ORANGE
+        }
+
+        diplomacyScreen.updateLeftSideTable(aiCiv)
+        negotiation.saveChatData()
+        rebuildQuickPrompts()
+        modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
+
+        if (prepared?.tone?.walkedOut == true || negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) {
+            lockAudienceForTurn()
+        } else {
+            sendButton.enable()
+            val acceptedDraft = prepared?.confirmableCommitmentDraft
+            val classicTrade = prepared?.executableTrade
+            val classicCanConfirm = prepared?.classicTrade is ClassicTradeAssessment.Accepted ||
+                prepared?.classicTrade is ClassicTradeAssessment.Counteroffered
+            if (acceptedDraft != null) {
+                pendingDeal = acceptedDraft
+                pendingClassicTrade = null
+            } else if (classicTrade != null) {
+                pendingClassicTrade = classicTrade
+                pendingClassicAccepted = classicCanConfirm
+                pendingDeal = null
+            }
+        }
+
+        val failureReason = (reply as? ChatSession.Reply.Failed)?.reason
+        if (failureReason != null && failureReason.contains("nothing usable", ignoreCase = true)) {
+            activePonderingPrefix = null
+            session.addLeaderInitiative("State your business plainly, and ${aiCiv.civName} shall answer.")
+            negotiation.saveChatData()
+            refresh(failure = null)
+        } else {
+            refresh(failure = failureReason)
         }
     }
 
@@ -391,15 +459,13 @@ internal class ChatTable(
         val allMsgs = session.messages
         val lastLeaderIndex = allMsgs.indexOfLast { !it.fromPlayer }
         allMsgs.forEachIndexed { idx, message ->
-            // If this turn showed a pondering beat before the reply arrived, show it transiently right above
-            // the newest leader reply so the player's eyes don't lose text; never saved to history or LLM context.
             if (!waitingForReply && idx == lastLeaderIndex && activePonderingPrefix != null) {
                 addLine(leaderName, activePonderingPrefix!!, fromPlayer = false, color = Color.LIGHT_GRAY)
             }
             addLine(if (message.fromPlayer) "You" else leaderName, message.text, message.fromPlayer)
         }
-        for (notice in latestTurnNotices) {
-            addLine("", notice, fromPlayer = false, color = Color.GOLD)
+        for ((notice, color) in latestTurnNotices) {
+            addLine("", notice, fromPlayer = false, color = color)
         }
         if (waitingForReply) {
             val initialText = activePonderingPrefix ?: "…"
@@ -435,7 +501,7 @@ internal class ChatTable(
                 val ok = negotiation.confirmChatDeal(draft)
                 pendingDeal = null
                 latestTurnNotices.clear()
-                latestTurnNotices += if (ok) "Deal confirmed and now active." else "The deal has expired or could not be activated."
+                latestTurnNotices += (if (ok) "Deal confirmed and now active." else "The deal has expired or could not be activated.") to Color.GOLD
                 refresh()
             }
         }
@@ -444,7 +510,7 @@ internal class ChatTable(
                 pendingDeal = null
                 negotiation.refuseChatDeal(aiCiv, humanCiv)
                 latestTurnNotices.clear()
-                latestTurnNotices += "Proposal refused."
+                latestTurnNotices += "Proposal refused." to Color.GOLD
                 refresh()
             }
         }
@@ -475,7 +541,7 @@ internal class ChatTable(
                     val ok = negotiation.executeAcceptedTrade(aiCiv, humanCiv, trade)
                     pendingClassicTrade = null
                     latestTurnNotices.clear()
-                    latestTurnNotices += if (ok) "Trade completed." else "The trade is no longer valid."
+                    latestTurnNotices += (if (ok) "Trade completed." else "The trade is no longer valid.") to Color.GOLD
                     diplomacyScreen.updateLeftSideTable(aiCiv)
                     refresh()
                 }
@@ -531,12 +597,13 @@ internal class ChatTable(
         popup.addGoodSizedLabel("On-Device AI Model Setup (100% Local)", size = 20).colspan(2).row()
         popup.addGoodSizedLabel("Active: ${LlmSettings.statusDescription()}", size = 14).colspan(2).padBottom(4f).row()
         popup.addGoodSizedLabel(
-            "★ Default = your preferred voice. ⚡ Fastest Fallback (~730 MB) is auto-downloaded only when no models exist; other models are optional.",
+            "★ Default = your preferred voice. ⚡ Fastest Fallback (~730 MB) is auto-downloaded only when no models exist; all other models are optional.",
             size = 12
         ).colspan(2).padBottom(8f).row()
 
-        val listTable = Table().apply { defaults().pad(3f) }
-        for (spec in LlmSettings.modelManager.allModels()) {
+        val listTable = Table().apply { defaults().pad(4f).left() }
+        val modelsToShow = MobileModelSpec.primaryCatalog() + LlmSettings.modelManager.customModels()
+        for (spec in modelsToShow) {
             val downloaded = LlmSettings.modelManager.isDownloaded(spec)
             val isDefault = LlmSettings.isDefaultModel(spec)
             val isFallback = LlmSettings.isFallbackModel(spec)
@@ -549,8 +616,22 @@ internal class ChatTable(
                 isFallback -> Color.CYAN
                 else -> Color.WHITE
             }
-            val title = "$badge${spec.displayName}".toLabel(titleColor, 14).apply { wrap = true }
+            val sizeStr = if (spec.approxSizeMb >= 1000) {
+                String.format(Locale.ROOT, "%.1f GB", spec.approxSizeMb / 1000f)
+            } else {
+                "${spec.approxSizeMb} MB"
+            }
+
+            val title = "$badge${spec.displayName}  (${spec.speedLabel.ifBlank { "Varies" }} | ~$sizeStr)".toLabel(titleColor, 14).apply { wrap = true }
             listTable.add(title).width(500f).colspan(2).left().row()
+            if (spec.bestFor.isNotBlank()) {
+                val best = "Best for: ${spec.bestFor}".toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+                listTable.add(best).width(500f).colspan(2).left().row()
+            }
+            if (spec.caveat.isNotBlank()) {
+                val caveat = "Note: ${spec.caveat}".toLabel(Color.GRAY, 11).apply { wrap = true }
+                listTable.add(caveat).width(500f).colspan(2).left().row()
+            }
 
             val selectLabel = if (isDefault) "★ Current Default" else "Set as ★ Default"
             val selectBtn = selectLabel.toTextButton().apply {
@@ -570,9 +651,9 @@ internal class ChatTable(
                 }
             }
             val dlBtn = if (spec.isCustom) {
-                "Custom Local (${spec.approxSizeMb} MB)".toTextButton().apply { disable() }
+                "Custom Local ($sizeStr)".toTextButton().apply { disable() }
             } else {
-                val dlText = if (downloaded) "Downloaded (${spec.approxSizeMb} MB)" else "Download (${spec.approxSizeMb} MB)"
+                val dlText = if (downloaded) "Downloaded ($sizeStr)" else "Download ($sizeStr)"
                 dlText.toTextButton().apply {
                     if (downloaded) disable()
                     onClick {
@@ -584,14 +665,14 @@ internal class ChatTable(
                                     launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
                                 }
                                 launchOnGLThread {
-                                    setText("Downloaded (${spec.approxSizeMb} MB)")
+                                    setText("Downloaded ($sizeStr)")
                                     modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
                                 }
                             } catch (e: Exception) {
                                 launchOnGLThread {
                                     enable()
                                     setText("Failed: retry")
-                                    latestTurnNotices += "(Model download failed: ${e.message})"
+                                    latestTurnNotices += "(Model download failed: ${e.message})" to Color.SALMON
                                     refresh()
                                 }
                             }
@@ -601,13 +682,14 @@ internal class ChatTable(
             }
             listTable.add(selectBtn).left().pad(4f)
             listTable.add(dlBtn).right().pad(4f).row()
+            listTable.addSeparator()
         }
         val listScroll = ScrollPane(listTable, BaseScreen.skin).apply {
             setFadeScrollBars(false)
             setScrollingDisabled(true, false)
         }
         popup.add(listScroll).width(540f).maxHeight(360f).colspan(2).row()
-        popup.addGoodSizedLabel("Tip: Add custom GGUF URLs or delete model files in Main Menu -> Settings -> AI Models.", size = 12)
+        popup.addGoodSizedLabel("Tip: Manage Legacy/Custom GGUFs or delete model files in Settings -> AI Models.", size = 12)
             .colspan(2).padTop(4f).row()
         popup.addCloseButton()
         popup.open(force = true)

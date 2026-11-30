@@ -1,0 +1,7 @@
+At line:1 char:301
++ ... ).any { sentence - + $nl + '        !negation.containsMatchIn(sentenc ...
++                                         ~~~~~~~~~~~~~~~~~~~~~~~~~
+Unexpected token '!negation.containsMatchIn' in expression or statement.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : UnexpectedToken
+ 

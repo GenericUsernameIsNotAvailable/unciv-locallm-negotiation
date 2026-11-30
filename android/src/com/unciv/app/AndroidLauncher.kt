@@ -32,6 +32,20 @@ open class AndroidLauncher : AndroidApplication() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.unciv.logic.negotiation.PlatformLlm.orientationHandler = { mode, inChat ->
+            runOnUiThread {
+                requestedOrientation = if (!inChat) {
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else when (mode) {
+                    com.unciv.logic.negotiation.ChatOrientationMode.Auto ->
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    com.unciv.logic.negotiation.ChatOrientationMode.Portrait ->
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    com.unciv.logic.negotiation.ChatOrientationMode.Landscape ->
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            }
+        }
 
         // Setup Android logging
         Log.backend = AndroidLogBackend(this)

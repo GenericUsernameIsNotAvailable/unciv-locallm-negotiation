@@ -21,7 +21,11 @@ data class MobileModelSpec(
     val downloadUrl: String,
     val ollamaTag: String,
     val roleHint: String = "",
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val bestFor: String = "",
+    val speedLabel: String = "",
+    val caveat: String = "",
+    val isLegacy: Boolean = false
 ) {
     companion object {
         const val RECOMMENDED_DEFAULT_TAG = "llama3.2:3b"
@@ -30,55 +34,75 @@ data class MobileModelSpec(
         val CATALOG: List<MobileModelSpec> = listOf(
             MobileModelSpec(
                 id = "llama3.2-3b-q4",
-                displayName = "Llama 3.2 3B Instruct (Q4_K_M, ~2.0 GB)",
+                displayName = "Llama 3.2 3B Instruct",
                 fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
                 approxSizeMb = 2020,
                 recommendedRamGb = 6,
                 downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
                 ollamaTag = "llama3.2:3b",
-                roleHint = "Recommended Default (~2-3s) - Natural conversational voice, no thinking delay"
+                roleHint = "Best all-rounder (~2-3s) - Strongest balance of natural conversation, speed, and staying in character",
+                bestFor = "Best all-rounder: natural dialogue, personality, and deal awareness",
+                speedLabel = "~2-3s",
+                caveat = "Requires ~2.0 GB storage"
             ),
             MobileModelSpec(
                 id = FASTEST_FALLBACK_ID,
-                displayName = "LiquidAI LFM2.5 1.2B Instruct (Q4_K_M, ~730 MB)",
+                displayName = "LiquidAI LFM2.5 1.2B Instruct",
                 fileName = "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
                 approxSizeMb = 730,
                 recommendedRamGb = 4,
                 downloadUrl = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
                 ollamaTag = "lfm2.5:1.2b",
-                roleHint = "Fastest Fallback (~1s) - Only model auto-downloaded on first run (<1 GB RAM)"
+                roleHint = "Fastest Fallback (~1s) - Only model auto-downloaded on first run (<1 GB RAM)",
+                bestFor = "Instant replies & minimal storage (only model auto-downloaded)",
+                speedLabel = "~1s",
+                caveat = "Fast banter, lighter on complex nuance"
             ),
             MobileModelSpec(
                 id = "qwen3.5-2b-q4",
-                displayName = "Qwen 3.5 2B (Q4_K_M, ~1.3 GB)",
+                displayName = "Qwen 3.5 2B",
                 fileName = "Qwen3.5-2B-Q4_K_M.gguf",
                 approxSizeMb = 1280,
                 recommendedRamGb = 6,
                 downloadUrl = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
                 ollamaTag = "qwen3.5:2b",
-                roleHint = "Fast 2B (~1-2s) - Compact & sharp, non-thinking mode enforced"
+                roleHint = "Compact upgrade (~1-2s) - Sharper than 1.2B while staying smaller than 3B",
+                bestFor = "Compact upgrade: sharper than 1.2B while smaller than 3B",
+                speedLabel = "~1-2s",
+                caveat = "Non-thinking mode enforced; slightly more formal than Llama 3.2"
             ),
             MobileModelSpec(
                 id = "gemma3-4b-q4",
-                displayName = "Gemma 3 4B Instruct (Q4_K_M, ~2.5 GB)",
+                displayName = "Gemma 3 4B Instruct",
                 fileName = "gemma-3-4b-it-Q4_K_M.gguf",
                 approxSizeMb = 2490,
                 recommendedRamGb = 8,
                 downloadUrl = "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
                 ollamaTag = "gemma3:4b",
-                roleHint = "Richest Voice (~3-4s) - Deepest historical character on 8 GB+ phones, no thinking"
+                roleHint = "Richest prose & roleplay (~3-4s) - Best on 8 GB+ phones if you want deeper writing over speed",
+                bestFor = "Richest historical prose & roleplay on 8 GB+ phones",
+                speedLabel = "~3-4s",
+                caveat = "Larger download (~2.5 GB) and slower on mid-range CPUs"
             ),
             MobileModelSpec(
                 id = "gemma4-e2b-q4",
-                displayName = "Gemma 4 E2B Instruct (Q4_K_M, ~1.5 GB)",
+                displayName = "Gemma 4 E2B Instruct (Legacy)",
                 fileName = "gemma-4-e2b-it-Q4_K_M.gguf",
                 approxSizeMb = 1520,
                 recommendedRamGb = 8,
                 downloadUrl = "https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf",
                 ollamaTag = "gemma4:e2b",
-                roleHint = "Optional (~4-6s) - Thinking suppressed; prefer Llama 3.2 3B or Gemma 3 4B for speed"
+                roleHint = "Legacy (~4-6s) - Slower due to internal thinking architecture; prefer Llama 3.2 3B or Gemma 3 4B",
+                bestFor = "Legacy compatibility only",
+                speedLabel = "~4-6s",
+                caveat = "Not recommended for new downloads - slower and occasionally leaks reasoning",
+                isLegacy = true
             )
         )
+
+        fun primaryCatalog(): List<MobileModelSpec> = CATALOG.filterNot { it.isLegacy }
+
+        fun legacyCatalog(): List<MobileModelSpec> = CATALOG.filter { it.isLegacy }
 
         fun fallbackSpec(): MobileModelSpec =
             CATALOG.first { it.id == FASTEST_FALLBACK_ID }
@@ -95,14 +119,17 @@ data class MobileModelSpec(
             val cleanBase = file.name.removeSuffix(".gguf").removeSuffix(".GGUF")
             return MobileModelSpec(
                 id = "custom:${file.name}",
-                displayName = "$cleanBase (Custom GGUF, ~$sizeMb MB)",
+                displayName = "$cleanBase (Custom GGUF)",
                 fileName = file.name,
                 approxSizeMb = sizeMb,
                 recommendedRamGb = 6,
                 downloadUrl = "",
                 ollamaTag = file.name,
                 roleHint = "Custom local GGUF - auto-detects native chat template on load",
-                isCustom = true
+                isCustom = true,
+                bestFor = "Custom user-supplied local GGUF model",
+                speedLabel = "Varies",
+                caveat = "Quality and speed depend on the model you chose"
             )
         }
     }
@@ -125,6 +152,9 @@ interface NativeLlmBridge {
 
     /** Runs synchronous generation on the loaded native model (called from a background thread). */
     fun generate(request: LlmRequest): LlmResponse
+
+    /** Optionally pre-encodes the static system prompt prefix into the KV cache so turn #1 replies faster. */
+    fun prePrefill(systemPrompt: String) {}
 }
 
 /**
@@ -714,6 +744,13 @@ class OnDeviceLlmBackend(
         loadWithFallback(bridge, spec)
     }
 
+    /** Pre-encodes a leader's static system prompt into the KV cache on chat open so the first reply is fast. */
+    fun prePrefill(systemPrompt: String) = synchronized(lock) {
+        val bridge = bridgeProvider() ?: return@synchronized
+        if (!bridge.isLoaded || systemPrompt.isBlank()) return@synchronized
+        bridge.prePrefill(systemPrompt)
+    }
+
     override fun generate(request: LlmRequest): LlmResponse = synchronized(lock) {
         val bridge = bridgeProvider()
             ?: throw LlmException("No on-device native LLM runtime is registered on this platform.")
@@ -825,6 +862,35 @@ object JniLlamaCppBridge : NativeLlmBridge {
         return LlmResponse(out)
     }
 
+    override fun prePrefill(systemPrompt: String) {
+        val h = modelHandle
+        if (h == 0L || !libraryLinked || systemPrompt.isBlank()) return
+        val lower = activeModelPath.lowercase(Locale.ROOT)
+        val isHybridOrIswa = lower.contains("gemma-4") || lower.contains("gemma4") ||
+            lower.contains("lfm") || lower.contains("qwen3.5") || lower.contains("qwen-3.5")
+        if (isHybridOrIswa) return
+        val prefix = buildSystemPrefixForModel(systemPrompt, activeModelPath, activeChatTemplate)
+        if (prefix.isNotEmpty()) {
+            try { nativePrePrefill(h, prefix) } catch (_: Throwable) {}
+        }
+    }
+
+    fun buildSystemPrefixForModel(system: String, modelPath: String, nativeTemplate: String = ""): String {
+        val lowerPath = modelPath.lowercase(Locale.ROOT)
+        val tmpl = nativeTemplate
+        val isGemma4 = tmpl.contains("<|turn>") || lowerPath.contains("gemma-4") || lowerPath.contains("gemma4")
+        val isLlama3 = !isGemma4 && (tmpl.contains("<|start_header_id|>") || lowerPath.contains("llama-3") || lowerPath.contains("llama3"))
+        val isGemma23 = !isGemma4 && !isLlama3 && (tmpl.contains("<start_of_turn>") || lowerPath.contains("gemma"))
+        val isMistral = !isGemma4 && !isLlama3 && !isGemma23 && (tmpl.contains("[INST]") || lowerPath.contains("mistral"))
+        return when {
+            isGemma4 -> "<|turn>system\n${system.trim()}<turn|>\n"
+            isLlama3 -> "<|start_header_id|>system<|end_header_id|>\n\n${system.trim()}<|eot_id|>"
+            isGemma23 -> "<start_of_turn>user\n${system.trim()}\n\n"
+            isMistral -> "[INST] ${system.trim()}\n\n"
+            else -> "<|im_start|>system\n${system.trim()}<|im_end|>\n"
+        }
+    }
+
     private fun buildChatMlPrompt(request: LlmRequest): String =
         buildPromptForModel(request, activeModelPath, activeChatTemplate)
 
@@ -927,6 +993,7 @@ object JniLlamaCppBridge : NativeLlmBridge {
 
     @JvmStatic private external fun nativeLoadModel(modelPath: String, contextSize: Int, gpuLayers: Int): Long
     @JvmStatic private external fun nativeGetChatTemplate(handle: Long): String
+    @JvmStatic private external fun nativePrePrefill(handle: Long, promptPrefix: String)
     @JvmStatic private external fun nativeFreeModel(handle: Long)
     @JvmStatic private external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int, temperature: Float): String
     @JvmStatic private external fun nativeGenerateStream(

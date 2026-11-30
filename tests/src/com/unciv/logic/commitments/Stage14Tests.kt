@@ -331,4 +331,104 @@ class Stage14Tests {
         val reply = session.send("Hello Elizabeth", profile, NegotiationFacts.build(f.manager, "England", "Spain"))
         Assert.assertTrue("Leaked reasoning should gracefully produce an in-character Reply.Said", reply is ChatSession.Reply.Said)
     }
+
+    @Test
+    fun `ReplyCleaner and ChatPromptBuilder strip leaked ALL-CAPS internal tone labels`() {
+        val cleanedHostile = ReplyCleaner.clean("HOSTILE INSULT : You think to threaten me, Isabella?", "Boudicca")
+        Assert.assertEquals("You think to threaten me, Isabella?", cleanedHostile)
+
+        val cleanedDetected = ReplyCleaner.clean("Insult detected. I will not be lectured to.", "Nebuchadnezzar II")
+        Assert.assertEquals("I will not be lectured to.", cleanedDetected)
+
+        val sanitized = ChatPromptBuilder.sanitizeToneNote("FAVOURABLE TONE: The player spoke respectfully.")
+        Assert.assertFalse(sanitized.contains("FAVOURABLE TONE"))
+        Assert.assertTrue(sanitized.contains("player spoke respectfully"))
+    }
+
+    @Test
+    fun `PersuasionEngine rewards verified shared enemy and military superiority while backfiring on empty threats`() {
+        val sharedEnemyCtx = com.unciv.logic.commitments.llm.PersuasionContext(
+            leaderName = "Elizabeth",
+            relationship = "Neutral",
+            atWar = false,
+            humanForce = 100f,
+            aiForce = 100f,
+            sharedEnemies = listOf("Germany"),
+            conqueredCivNames = emptyList(),
+            diplomacyTrait = 7f,
+            commerceTrait = 7f,
+            declareWarTrait = 4f,
+            loyalTrait = 6f
+        )
+        val enemyRes = com.unciv.logic.commitments.llm.PersuasionEngine.evaluate(
+            "We should stand together against our common enemy Germany before they grow stronger.",
+            sharedEnemyCtx
+        )
+        Assert.assertNotNull(enemyRes)
+        Assert.assertTrue(enemyRes!!.bonus > 0.1f)
+        Assert.assertFalse(enemyRes.backfired)
+
+        val weakThreatCtx = sharedEnemyCtx.copy(humanForce = 40f, aiForce = 120f)
+        val bluffRes = com.unciv.logic.commitments.llm.PersuasionEngine.evaluate(
+            "My army will crush your forces if you do not give me gold.",
+            weakThreatCtx
+        )
+        Assert.assertNotNull(bluffRes)
+        Assert.assertTrue("Empty threat from weaker army must backfire", bluffRes!!.backfired)
+        Assert.assertTrue(bluffRes.opinionDelta < 0f)
+    }
+
+    @Test
+    fun `deceitful leader verbal agreement is flagged as trackedVerbalBluff while loyal leader is blocked`() {
+        val f = Fixture()
+        val agreeBackend = object : com.unciv.logic.commitments.llm.LlmBackend {
+            override val isAvailable: Boolean = true
+            override fun generate(request: LlmRequest) =
+                com.unciv.logic.commitments.llm.LlmResponse("Very well, I promise I will never attack your lands.")
+        }
+        val facts = NegotiationFacts.build(f.manager, "Carthage", "Spain")
+
+        val deceitfulProfile = LeaderProfile(
+            leaderName = "Dido",
+            nationName = "Carthage",
+            traits = listOf("fickle"),
+            relationship = "Neutral",
+            atWar = false,
+            giftCredit = 0,
+            strength = "about equal to yours",
+            isDeceitful = true
+        )
+        val deceitfulReply = ChatSession(agreeBackend).send("Will you leave my borders in peace?", deceitfulProfile, facts)
+        Assert.assertTrue(deceitfulReply is ChatSession.Reply.Said)
+        Assert.assertTrue("Deceitful leader verbal agreement should be visibly tracked as a bluff", (deceitfulReply as ChatSession.Reply.Said).trackedVerbalBluff)
+
+        val loyalProfile = deceitfulProfile.copy(leaderName = "Gandhi", nationName = "India", isDeceitful = false)
+        val loyalReply = ChatSession(agreeBackend).send("Will you leave my borders in peace?", loyalProfile, facts)
+        Assert.assertTrue(loyalReply is ChatSession.Reply.Said)
+        Assert.assertFalse("Loyal leader must not emit an unblocked verbal bluff", (loyalReply as ChatSession.Reply.Said).trackedVerbalBluff)
+    }
+
+    @Test
+    fun `MobileModelSpec separates primary verified models from legacy Gemma 4 and LlmSettings persists orientation mode`() {
+        Assert.assertTrue(com.unciv.logic.commitments.llm.MobileModelSpec.primaryCatalog().none { it.isLegacy })
+        Assert.assertTrue(com.unciv.logic.commitments.llm.MobileModelSpec.legacyCatalog().any { it.id == "gemma4-e2b-q4" })
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("unciv-llm-v134-orient").toFile()
+        val prevDir = com.unciv.logic.negotiation.PlatformLlm.modelsDirectory
+        val prevOrient = com.unciv.logic.negotiation.LlmSettings.orientationOverride
+        try {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = tmpDir
+            com.unciv.logic.negotiation.LlmSettings.setChatOrientationMode(com.unciv.logic.negotiation.ChatOrientationMode.Portrait)
+            Assert.assertEquals(
+                com.unciv.logic.negotiation.ChatOrientationMode.Portrait,
+                com.unciv.logic.negotiation.LlmSettings.chatOrientationMode()
+            )
+            val props = java.io.File(tmpDir, "llm-settings.properties").readText()
+            Assert.assertTrue(props.contains("Portrait"))
+        } finally {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = prevDir
+            com.unciv.logic.negotiation.LlmSettings.orientationOverride = prevOrient
+            tmpDir.deleteRecursively()
+        }
+    }
 }

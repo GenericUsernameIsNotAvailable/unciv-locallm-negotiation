@@ -21,7 +21,6 @@ import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.commitments.llm.NativeLlmBridge
 import com.unciv.logic.commitments.llm.OnDeviceLlmBackend
 import com.unciv.logic.commitments.llm.OnDeviceModelManager
-import com.unciv.logic.commitments.llm.SwitchableBackend
 import java.io.File
 import com.unciv.models.ruleset.nation.Nation
 import com.unciv.models.ruleset.nation.Personality
@@ -83,7 +82,8 @@ internal object LeaderProfiles {
             history = history,
             voiceStyle = describeVoiceStyle(personality, relationship, atWar, hasRecentWarOrTension),
             thirdPartyOpinions = buildThirdPartyOpinions(ai, human, playerText),
-            ponderingLines = buildPonderingLines(personality, relationship, atWar, hasRecentWarOrTension)
+            ponderingLines = buildPonderingLines(personality, relationship, atWar, hasRecentWarOrTension),
+            isDeceitful = personality[PersonalityValue.Loyal] <= 3f && !atWar
         )
     }
 
@@ -337,12 +337,39 @@ internal object LeaderProfiles {
  * Holds the optional on-device native bridge (registered by AndroidLauncher / iOS launcher) and
  * switches seamlessly between On-Device execution and OpenAI-compatible HTTP server execution (Ollama).
  */
+/** Controls screen orientation behaviour while inside the leader chat screen on mobile devices. */
+enum class ChatOrientationMode(val displayLabel: String) {
+    Auto("Rotate: Auto"),
+    Portrait("Rotate: Portrait"),
+    Landscape("Rotate: Landscape");
+
+    fun next(): ChatOrientationMode = when (this) {
+        Auto -> Portrait
+        Portrait -> Landscape
+        Landscape -> Auto
+    }
+}
+
 object PlatformLlm {
     /** Registered by the mobile launcher when a native JNI/Metal runtime (llama.cpp / LiteRT-LM) is linked. */
     @Volatile var nativeBridge: NativeLlmBridge? = if (JniLlamaCppBridge.isNativeLibraryAvailable) JniLlamaCppBridge else null
 
     /** Directory where on-device `.gguf` models are stored; set by AndroidLauncher or resolved via Gdx.files. */
     @Volatile var modelsDirectory: File? = null
+
+    /**
+     * Optional platform hook registered by AndroidLauncher / iOS launcher to switch activity orientation
+     * when entering or leaving the leader chat screen (`inChat = true` / `inChat = false`).
+     */
+    @Volatile var orientationHandler: ((mode: ChatOrientationMode, inChat: Boolean) -> Unit)? = null
+
+    fun applyChatOrientation(inChat: Boolean) {
+        val mode = LlmSettings.chatOrientationMode()
+        try {
+            orientationHandler?.invoke(mode, inChat)
+        } catch (_: Throwable) {
+        }
+    }
 
     fun resolveModelsDirectory(): File {
         modelsDirectory?.let { dir -> if (dir.exists() || dir.mkdirs()) return dir }
@@ -364,6 +391,7 @@ object LlmSettings {
     const val DEFAULT_MODEL = MobileModelSpec.RECOMMENDED_DEFAULT_TAG
     private const val SETTINGS_FILE_NAME = "llm-settings.properties"
     private const val KEY_SELECTED_MODEL = "selectedModel"
+    private const val KEY_CHAT_ORIENTATION = "chatOrientationMode"
 
     private val settingsLock = Any()
     private val autoDownloadLock = Any()
@@ -373,6 +401,9 @@ object LlmSettings {
 
     /** Set from the console, Settings -> AI Models, or the in-game Model popup. Persisted via [selectModel]. */
     @Volatile var modelOverride: String? = null
+
+    /** Default mobile chat orientation mode (Auto = turn phone upright for portrait, landscape on exit). */
+    @Volatile var orientationOverride: ChatOrientationMode? = null
 
     /** Set from the console or the in-game Model popup so mobile/iPad devices can point to a PC on Wi-Fi. */
     @Volatile var urlOverride: String? = null
@@ -405,15 +436,21 @@ object LlmSettings {
         synchronized(settingsLock) {
             if (loadedSettingsDir == dirKey) return
             loadedSettingsDir = dirKey
-            if (modelOverride != null) return
+            if (modelOverride != null && orientationOverride != null) return
             val file = File(dir, SETTINGS_FILE_NAME)
             if (!file.isFile) return
             try {
                 val props = java.util.Properties()
                 file.inputStream().use { props.load(it) }
                 val saved = props.getProperty(KEY_SELECTED_MODEL)?.trim()
-                if (!saved.isNullOrEmpty()) {
+                if (!saved.isNullOrEmpty() && modelOverride == null) {
                     modelOverride = saved
+                }
+                val savedOrient = props.getProperty(KEY_CHAT_ORIENTATION)?.trim()
+                if (!savedOrient.isNullOrEmpty() && orientationOverride == null) {
+                    ChatOrientationMode.entries.firstOrNull { it.name.equals(savedOrient, ignoreCase = true) }?.let {
+                        orientationOverride = it
+                    }
                 }
             } catch (_: Throwable) {
                 // Ignore corrupt or unreadable properties file
@@ -443,6 +480,28 @@ object LlmSettings {
         }
         if (!previous.equals(trimmed, ignoreCase = true)) {
             onDeviceBackend.unload()
+        }
+    }
+
+    fun chatOrientationMode(): ChatOrientationMode {
+        ensurePersistedSettingsLoaded()
+        return orientationOverride ?: ChatOrientationMode.Auto
+    }
+
+    fun setChatOrientationMode(mode: ChatOrientationMode) {
+        orientationOverride = mode
+        try {
+            val dir = PlatformLlm.resolveModelsDirectory()
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, SETTINGS_FILE_NAME)
+            val props = java.util.Properties()
+            if (file.isFile) {
+                try { file.inputStream().use { props.load(it) } } catch (_: Throwable) {}
+            }
+            props.setProperty(KEY_CHAT_ORIENTATION, mode.name)
+            file.outputStream().use { props.store(it, "Unciv-LLM persistent model preferences") }
+            loadedSettingsDir = dir.absolutePath
+        } catch (_: Throwable) {
         }
     }
 
@@ -557,6 +616,13 @@ object LlmSettings {
         }
     }
 
+    /** Pre-encodes a leader's static system prompt into the native KV cache on chat open for instant message #1. */
+    fun prePrefillSystemPrompt(systemPrompt: String) {
+        if (isUsingOnDevice() && systemPrompt.isNotBlank()) {
+            try { onDeviceBackend.prePrefill(systemPrompt) } catch (_: Throwable) {}
+        }
+    }
+
     /** Called when DiplomacyScreen closes so background models release their RAM/VRAM back to the game. */
     fun onDiplomacyClosed() {
         onDeviceBackend.unload()
@@ -580,6 +646,8 @@ internal object ChatStore {
     private val pendingProactiveDeals = HashMap<String, TurnScopedDeal>()
     private val lastProactiveTurns = HashMap<String, Int>()
     private val chronicles = HashMap<String, MutableList<String>>()
+    private val persuasionBonuses = HashMap<String, Pair<Int, Float>>()
+    private val trackedVerbalBluffs = HashMap<String, String>()
     private var lastGlobalProactiveTurn: Int = -1000
     private const val MAX_CHRONICLE_ENTRIES = 8
 
@@ -594,6 +662,8 @@ internal object ChatStore {
             pendingProactiveDeals.clear()
             lastProactiveTurns.clear()
             chronicles.clear()
+            persuasionBonuses.clear()
+            trackedVerbalBluffs.clear()
             lastGlobalProactiveTurn = -1000
         }
         if (chatData.isNotEmpty() && chatData != loadedData && sessions.isEmpty()) {
@@ -658,6 +728,35 @@ internal object ChatStore {
         val expiredKeys = pendingProactiveDeals.entries.filter { it.value.createdTurn < currentTurn }.map { it.key }
         for (k in expiredKeys) pendingProactiveDeals.remove(k)
         lastTradeDrafts.clear()
+        val stalePersuasion = persuasionBonuses.entries.filter { it.value.first < currentTurn }.map { it.key }
+        for (k in stalePersuasion) persuasionBonuses.remove(k)
+    }
+
+    @Synchronized
+    fun persuasionBonusFor(key: String, currentTurn: Int): Float {
+        val entry = persuasionBonuses[key] ?: return 0f
+        return if (entry.first == currentTurn) entry.second else 0f
+    }
+
+    @Synchronized
+    fun addPersuasionBonus(key: String, currentTurn: Int, delta: Float, cap: Float = 0.25f): Float {
+        val prev = persuasionBonusFor(key, currentTurn)
+        val updated = (prev + delta).coerceIn(0f, cap)
+        persuasionBonuses[key] = currentTurn to updated
+        return updated
+    }
+
+    @Synchronized
+    fun recordVerbalBluff(key: String, summary: String) {
+        trackedVerbalBluffs[key] = summary
+    }
+
+    @Synchronized
+    fun unresolvedVerbalBluffFor(key: String): String? = trackedVerbalBluffs[key]
+
+    @Synchronized
+    fun clearVerbalBluff(key: String) {
+        trackedVerbalBluffs.remove(key)
     }
 
     @Synchronized

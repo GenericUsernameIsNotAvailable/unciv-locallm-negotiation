@@ -38,7 +38,9 @@ data class LeaderProfile(
     /** This leader's actual in-game standing with other known nations (prevents real-world Wikipedia lectures). */
     val thirdPartyOpinions: List<String> = emptyList(),
     /** Brief in-character pondering lines shown transiently only if generation takes >1.5s; never added to chat history. */
-    val ponderingLines: List<String> = emptyList()
+    val ponderingLines: List<String> = emptyList(),
+    /** True for low-loyalty/fickle leaders who may make tracked unbound verbal promises (bluffs) without a contract card. */
+    val isDeceitful: Boolean = false
 ) {
     companion object {
         /** Words for the ratio of two military strengths on the same scale, from the leader's point of view. */
@@ -210,7 +212,8 @@ object ChatPromptBuilder {
         }
         val factsBlock = facts.toPromptBlock().lines().drop(1).joinToString("\n").trim()
         if (factsBlock.isNotEmpty()) appendLine(factsBlock)
-        if (toneNote.isNotBlank()) appendLine("Note on their latest remark: $toneNote")
+        val safeToneNote = sanitizeToneNote(toneNote)
+        if (safeToneNote.isNotBlank()) appendLine("Context on their latest remark (do not repeat any labels): $safeToneNote")
         if (proposalDirective.isNotBlank()) appendLine(proposalDirective)
         appendLine("How to speak:")
         val lengthRule = if (proposalDirective.isBlank()) "one to two vivid, natural sentences" else "two natural sentences"
@@ -229,6 +232,22 @@ object ChatPromptBuilder {
         }
         appendLine("- Never say you are an AI or in a game. Do not reveal anything marked SECRET unless you choose to confess it.")
     }.trimEnd()
+
+    /** Strips ALL-CAPS internal tone labels so small models never echo "HOSTILE INSULT :" or "FAVOURABLE TONE :". */
+    fun sanitizeToneNote(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.trim()
+            .replace(
+                Regex(
+                    """^(?:HOSTILE\s+INSULT|FAVOURABLE\s+TONE|FAVORABLE\s+TONE|INSULT\s+DETECTED|NEUTRAL\s+TONE|FRIENDLY\s+TONE|THREAT\s+DETECTED|MANIPULATION\s+DETECTED|FABRICATED\s+CLAIM|FALSE\s+OFFER|BROWN[- ]NOSING|HYPOCRISY)\s*[:.-]\s*""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(Regex("""(?:HOSTILE\s+INSULT|FAVOURABLE\s+TONE|FAVORABLE\s+TONE|INSULT\s+DETECTED)\s*[:.-]?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
 }
 
 /**
@@ -333,8 +352,15 @@ object CommitmentGuard {
         Regex("""\bthank you for (?:your|the)\s+(?:\w+\s+){0,2}(?:gift|generosity|gold|offer|payment)\b""", RegexOption.IGNORE_CASE)
     )
 
+    private val negativeActionPromise = Regex(
+        """\b(?:i|we)\s+(?:hereby\s+)?(?:promise|swear|vow|pledge|guarantee)\s+(?:(?:that\s+)?(?:i|we)\s+(?:will|shall)\s+)?(?:not\s+to|never\s+to|not|never)\s+(?:attack|invade|harm|betray|settle|declare\s+war|march)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun makesCommitment(reply: String): Boolean = reply.split(sentenceEnd).any { sentence ->
-        !negation.containsMatchIn(sentence) && patterns.any { it.containsMatchIn(sentence) }
+        val negPromise = negativeActionPromise.find(sentence)
+        val isNegActionPromise = negPromise != null && !negation.containsMatchIn(sentence.substring(0, negPromise.range.first))
+        isNegActionPromise || (!negation.containsMatchIn(sentence) && patterns.any { it.containsMatchIn(sentence) })
     }
 }
 
@@ -394,9 +420,14 @@ object ReplyCleaner {
             return null
         }
         text = text.replace(stageDirections, " ").replace(bracketed, " ").trim()
-        // "Caesar: Hello" / "Assistant: Hello" / "Leader: Hello"
+        // "Caesar: Hello" / "Assistant: Hello" / "HOSTILE INSULT: Hello" / "Insult detected. Hello"
         val prefix = Regex("""^(?:${Regex.escape(leaderName)}|assistant|leader|ai|model)\s*:\s*""", RegexOption.IGNORE_CASE)
         text = text.replace(prefix, "")
+        val leakedToneTag = Regex(
+            """^(?:hostile\s+insult|favourable\s+tone|favorable\s+tone|insult\s+detected|neutral\s+tone|friendly\s+tone|threat\s+detected|manipulation\s+detected|fabricated\s+claim|false\s+offer)\s*[:.-]\s*""",
+            RegexOption.IGNORE_CASE
+        )
+        text = text.replace(leakedToneTag, "")
         text = text.replace(quoteMarks, "")
         text = text.replace(Regex("""\s+"""), " ").trim()
         if (text.length > MAX_LENGTH) text = shorten(text)
@@ -424,7 +455,7 @@ class ChatSession(
     data class Message(val fromPlayer: Boolean, val text: String)
 
     sealed interface Reply {
-        data class Said(val text: String) : Reply
+        data class Said(val text: String, val trackedVerbalBluff: Boolean = false) : Reply
         data class Failed(val reason: String) : Reply
     }
 
@@ -533,7 +564,10 @@ class ChatSession(
             val problem = checks.of(first)
             var text: String? = first
             var retried = false
-            if (problem != Problem.None) {
+            var trackedVerbalBluff = false
+            if (problem == Problem.Agreement && profile.isDeceitful && !proposalAccepted && !first.isNullOrBlank()) {
+                trackedVerbalBluff = true
+            } else if (problem != Problem.None) {
                 retried = true
                 val retryRequest = when (problem) {
                     Problem.Agreement -> request.copy(system = request.system + "\n" + FIRM_REMINDER, temperature = 0.5f)
@@ -558,7 +592,7 @@ class ChatSession(
             )
             val said = text ?: return Reply.Failed("The leader said nothing usable")
             synchronized(lock) { transcript += Message(false, said) }
-            return Reply.Said(said)
+            return Reply.Said(said, trackedVerbalBluff = trackedVerbalBluff)
         } catch (e: LlmException) {
             return Reply.Failed(e.message ?: "The language model failed")
         } catch (e: RuntimeException) {

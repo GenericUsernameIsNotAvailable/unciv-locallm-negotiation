@@ -1,6 +1,7 @@
 package com.unciv.ui.popups.options
 
 import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.negotiation.LlmSettings
 import com.unciv.ui.components.extensions.addSeparator
@@ -10,8 +11,10 @@ import com.unciv.ui.components.extensions.toLabel
 import com.unciv.ui.components.extensions.toTextButton
 import com.unciv.ui.components.input.onClick
 import com.unciv.ui.components.widgets.UncivTextField
+import com.unciv.ui.screens.basescreen.BaseScreen
 import com.unciv.utils.Concurrency
 import com.unciv.utils.launchOnGLThread
+import java.util.Locale
 
 internal class AiModelsTab(
     optionsPopup: OptionsPopup
@@ -21,6 +24,7 @@ internal class AiModelsTab(
     private val folderLabel = "Storage: ${LlmSettings.modelManager.modelsDir().absolutePath}".toLabel(Color.GRAY, 12)
     private val customUrlField = UncivTextField("https://huggingface.co/.../resolve/main/model.gguf")
     private val customStatusLabel = "".toLabel(Color.LIGHT_GRAY, 13)
+    private var showLegacyModels = false
 
     override fun lateInitialize() {
         rebuildContent()
@@ -33,25 +37,49 @@ internal class AiModelsTab(
         statusLabel.setText("Active: ${LlmSettings.statusDescription()}")
         folderLabel.setText("Storage: ${LlmSettings.modelManager.modelsDir().absolutePath}")
         add(statusLabel).colspan(2).center().row()
-        add(folderLabel).colspan(2).center().padBottom(4f).row()
+        add(folderLabel).colspan(2).center().padBottom(6f).row()
 
-        val guideText = "★ Default is your chosen leader voice (saved across restarts). " +
-            "⚡ Fastest Fallback (~730 MB) is the ONLY model downloaded automatically to save storage, and runs automatically if your Default is not downloaded or fails. " +
-            "Other models are optional: smaller = 1-2s replies, larger = richer voice in 3-4s."
+        val guideText = "How models work:\n" +
+            "- ★ Default is your preferred leader voice (saved across restarts).\n" +
+            "- ⚡ Fastest Fallback (LFM2.5 1.2B, ~730 MB) is the ONLY model downloaded automatically so the app stays lightweight. It runs automatically if your Default isn't downloaded.\n" +
+            "- Every model below completes all core negotiation features. Download a larger model only if you want richer prose."
         val guideLabel = guideText.toLabel(Color.LIGHT_GRAY, 13).apply { wrap = true }
-        add(guideLabel).colspan(2).width(560f).left().padBottom(8f).row()
+        add(guideLabel).colspan(2).width(CARD_WIDTH).left().padBottom(8f).row()
         addSeparator()
 
-        for (spec in LlmSettings.modelManager.allModels()) {
-            addModelRow(spec)
+        val primaryAndCustom = MobileModelSpec.primaryCatalog() + LlmSettings.modelManager.customModels()
+        for (spec in primaryAndCustom) {
+            addModelCard(spec)
+        }
+
+        val legacyModels = MobileModelSpec.legacyCatalog()
+        if (legacyModels.isNotEmpty()) {
+            val anyLegacyActive = legacyModels.any { LlmSettings.isDefaultModel(it) }
+            val toggleText = if (showLegacyModels || anyLegacyActive) {
+                "Hide Legacy Models (${legacyModels.size})"
+            } else {
+                "Show Legacy Models (${legacyModels.size}) - Not Recommended"
+            }
+            val toggleBtn = toggleText.toTextButton().apply {
+                onClick {
+                    showLegacyModels = !showLegacyModels
+                    rebuildContent()
+                }
+            }
+            add(toggleBtn).colspan(2).left().padTop(6f).padBottom(6f).row()
+            if (showLegacyModels || anyLegacyActive) {
+                for (spec in legacyModels) {
+                    addModelCard(spec)
+                }
+            }
         }
 
         addHeader("Add Custom GGUF Model (Bring Your Own)")
         val customNote = "Paste a direct Hugging Face .gguf link (e.g. bartowski, ggml-org, unsloth, LiquidAI) or drop any .gguf into the Storage folder above. Chat templates are auto-detected."
             .toLabel(Color.LIGHT_GRAY, 13).apply { wrap = true }
-        add(customNote).colspan(2).width(560f).left().padBottom(6f).row()
+        add(customNote).colspan(2).width(CARD_WIDTH).left().padBottom(6f).row()
 
-        add(customUrlField).colspan(2).width(560f).padBottom(6f).row()
+        add(customUrlField).colspan(2).width(CARD_WIDTH).padBottom(6f).row()
         val downloadCustomBtn = "Download Custom GGUF".toTextButton().apply {
             onClick {
                 val url = customUrlField.text.trim()
@@ -89,30 +117,52 @@ internal class AiModelsTab(
         add(downloadCustomBtn).colspan(2).center().padBottom(4f).row()
         if (customStatusLabel.text.length > 0) {
             customStatusLabel.wrap = true
-            add(customStatusLabel).colspan(2).width(560f).center().padBottom(6f).row()
+            add(customStatusLabel).colspan(2).width(CARD_WIDTH).center().padBottom(6f).row()
         }
     }
 
-    private fun addModelRow(spec: MobileModelSpec) {
+    private fun addModelCard(spec: MobileModelSpec) {
         val isDownloaded = LlmSettings.modelManager.isDownloaded(spec)
         val isDefault = LlmSettings.isDefaultModel(spec)
         val isFallback = LlmSettings.isFallbackModel(spec)
 
+        val card = Table(BaseScreen.skin).apply {
+            pad(8f)
+            defaults().left().pad(2f)
+        }
+
         val badges = buildString {
             if (isDefault) append("[★ DEFAULT] ")
             if (isFallback) append("[⚡ FASTEST FALLBACK] ")
+            if (spec.isLegacy) append("[LEGACY] ")
         }
         val titleColor = when {
             isDefault -> Color.GOLD
             isFallback -> Color.CYAN
+            spec.isLegacy -> Color.ORANGE
             else -> Color.WHITE
         }
-        val titleLabel = "$badges${spec.displayName}".toLabel(titleColor, 15).apply { wrap = true }
-        add(titleLabel).colspan(2).width(560f).left().padTop(6f).row()
+        val sizeStr = if (spec.approxSizeMb >= 1000) {
+            String.format(Locale.ROOT, "%.1f GB", spec.approxSizeMb / 1000f)
+        } else {
+            "${spec.approxSizeMb} MB"
+        }
+        val speedStr = spec.speedLabel.ifBlank { "Varies" }
 
-        if (spec.roleHint.isNotBlank()) {
-            val hintLabel = spec.roleHint.toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
-            add(hintLabel).colspan(2).width(560f).left().padBottom(4f).row()
+        val titleLabel = "$badges${spec.displayName}".toLabel(titleColor, 16).apply { wrap = true }
+        card.add(titleLabel).colspan(2).width(CARD_WIDTH - 24f).left().row()
+
+        val metaLabel = "Speed: $speedStr   |   Size: ~$sizeStr   |   RAM: ${spec.recommendedRamGb} GB+".toLabel(Color.SKY, 13)
+        card.add(metaLabel).colspan(2).left().padBottom(2f).row()
+
+        if (spec.bestFor.isNotBlank()) {
+            val bestForLabel = "Best for: ${spec.bestFor}".toLabel(Color.WHITE, 13).apply { wrap = true }
+            card.add(bestForLabel).colspan(2).width(CARD_WIDTH - 24f).left().row()
+        }
+        if (spec.caveat.isNotBlank()) {
+            val caveatColor = if (spec.isLegacy) Color.SALMON else Color.LIGHT_GRAY
+            val caveatLabel = "Note: ${spec.caveat}".toLabel(caveatColor, 12).apply { wrap = true }
+            card.add(caveatLabel).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
         }
 
         val selectLabel = if (isDefault) "★ Current Default" else "Set as ★ Default"
@@ -132,9 +182,9 @@ internal class AiModelsTab(
         }
 
         val dlBtn = if (spec.isCustom) {
-            "Local Custom File (${spec.approxSizeMb} MB)".toTextButton().apply { disable() }
+            "Local Custom ($sizeStr)".toTextButton().apply { disable() }
         } else {
-            val dlText = if (isDownloaded) "Downloaded (${spec.approxSizeMb} MB)" else "Download (${spec.approxSizeMb} MB)"
+            val dlText = if (isDownloaded) "Downloaded ($sizeStr)" else "Download ($sizeStr)"
             dlText.toTextButton().apply {
                 if (isDownloaded) disable()
                 onClick {
@@ -149,7 +199,7 @@ internal class AiModelsTab(
                         } catch (e: Exception) {
                             launchOnGLThread {
                                 enable()
-                                setText("Retry Download (${spec.approxSizeMb} MB)")
+                                setText("Retry Download ($sizeStr)")
                                 statusLabel.setText("Download failed: ${e.message}")
                             }
                         }
@@ -158,19 +208,26 @@ internal class AiModelsTab(
             }
         }
 
-        add(selectBtn).left().pad(4f)
-        add(dlBtn).right().pad(4f).row()
-
+        val actionsRow = Table().apply { defaults().padRight(8f) }
+        actionsRow.add(selectBtn).left()
+        actionsRow.add(dlBtn).left()
         if (isDownloaded) {
-            val deleteBtn = "Delete ${spec.fileName}".toTextButton().apply {
+            val deleteBtn = "Delete".toTextButton().apply {
                 onClick {
                     LlmSettings.onDiplomacyClosed()
                     LlmSettings.modelManager.deleteModel(spec)
                     rebuildContent()
                 }
             }
-            add(deleteBtn).colspan(2).right().padBottom(4f).row()
+            actionsRow.add(deleteBtn).left()
         }
+        card.add(actionsRow).colspan(2).left().padTop(4f).row()
+
+        add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
         addSeparator()
+    }
+
+    companion object {
+        private const val CARD_WIDTH = 560f
     }
 }
