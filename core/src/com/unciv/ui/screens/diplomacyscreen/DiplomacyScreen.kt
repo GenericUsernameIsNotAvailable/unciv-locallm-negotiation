@@ -53,7 +53,8 @@ class DiplomacyScreen(
     internal val viewingCivView: CivView,
     private val selectCivView: ForeignCivView? = null,
     private val selectTrade: Trade? = null,
-    private val showTrade: Boolean = selectTrade != null
+    private val showTrade: Boolean = selectTrade != null,
+    private val showChat: Boolean = false
 ): BaseScreen(), RecreateOnResize {
     companion object {
         private const val nationIconSize = 100f
@@ -82,7 +83,23 @@ class DiplomacyScreen(
 
     private val splitPane = SplitPaneCenteringLeftSide()
 
+    private var activeChatCiv: Civilization? = null
+    private var isRecreating: Boolean = false
+
+    private fun isPortraitChat(): Boolean =
+        (activeChatCiv != null || showChat) && stage.height > stage.width
+
+    private fun exitChatModeIfActive() {
+        if (activeChatCiv != null) {
+            activeChatCiv = null
+            leftSideScroll.isVisible = true
+            splitPane.splitAmount = 0.2f.coerceAtLeast(leftSideScroll.prefWidth / stage.width)
+            com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
+        }
+    }
+
     private val closeButton = getCloseButton(closeButtonSize) {
+        com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
         LlmSettings.onDiplomacyClosed()
         game.popScreen()
     }
@@ -113,6 +130,7 @@ class DiplomacyScreen(
         }
 
         globalShortcuts.add(KeyboardBinding.Civilopedia) { openCivilopedia() }
+        if (showChat && selectCiv != null) setChat(selectCiv)
     }
 
     override fun getCivilopediaRuleset() = viewingCivView.ruleset
@@ -121,8 +139,8 @@ class DiplomacyScreen(
         // On cramped screens 20% default splitAmount can make the left side smaller than a nation icon.
         // Also, content changes of the right side may claim too much space, pushing the split further to the left.
         // This reduces some ugliness - but remember Portrait lies, its size parameter means the *inner* circle.
-        override fun getMinWidth() = nationIconSize * 1.1f // See PortraitNation's borderSize = size*0.1f parameter and how it's used
-        override fun getPrefWidth() = minWidth + 2 * nationIconPad
+        override fun getMinWidth() = if (isPortraitChat()) 0f else nationIconSize * 1.1f
+        override fun getPrefWidth() = if (isPortraitChat()) 0f else minWidth + 2 * nationIconPad
     }
 
     private inner class SplitPaneCenteringLeftSide : SplitPane(leftSideScroll, rightSideTable, false, skin) {
@@ -221,6 +239,7 @@ class DiplomacyScreen(
     }
 
     internal fun updateRightSide(otherCiv: Civilization) {
+        exitChatModeIfActive()
         rightSideTable.clear()
         UncivGame.Current.musicController.chooseTrack(otherCiv.civName,
             MusicMood.peaceOrWar(viewingCiv.isAtWarWith(otherCiv)),MusicTrackChooserFlags.setSelectNation)
@@ -234,6 +253,13 @@ class DiplomacyScreen(
 
     /** Opens a text conversation with an AI leader, see [ChatTable]. */
     internal fun setChat(otherCiv: Civilization): ChatTable {
+        activeChatCiv = otherCiv
+        if (stage.height > stage.width) {
+            leftSideScroll.isVisible = false
+            splitPane.splitAmount = 0f
+        } else {
+            leftSideScroll.isVisible = true
+        }
         rightSideTable.clear()
         val chatTable = ChatTable(this, otherCiv)
         rightSideTable.add(chatTable).grow()
@@ -241,6 +267,7 @@ class DiplomacyScreen(
     }
 
     internal fun setTrade(otherCiv: Civilization): TradeTable {
+        exitChatModeIfActive()
         rightSideTable.clear()
         val tradeTable = TradeTable(viewingCivView, viewingCivView.gameView.getForeignCivView(otherCiv), this)
         rightSideTable.add(tradeTable)
@@ -436,5 +463,17 @@ class DiplomacyScreen(
         positionCloseButton()
     }
 
-    override fun recreate(): BaseScreen = DiplomacyScreen(viewingCivView, selectCivView, selectTrade, showTrade)
+    override fun dispose() {
+        if (!isRecreating) {
+            com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
+        }
+        super.dispose()
+    }
+
+    override fun recreate(): BaseScreen {
+        isRecreating = true
+        val chatCiv = activeChatCiv
+        val targetView = if (chatCiv != null) viewingCivView.gameView.getForeignCivView(chatCiv) else selectCivView
+        return DiplomacyScreen(viewingCivView, targetView, selectTrade, showTrade, showChat = chatCiv != null)
+    }
 }

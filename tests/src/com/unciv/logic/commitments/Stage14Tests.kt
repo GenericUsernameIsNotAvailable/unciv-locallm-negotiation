@@ -464,4 +464,25 @@ class Stage14Tests {
         )
         Assert.assertFalse("Benign 'build up my army' must NOT backfire as an empty threat", benign?.backfired == true)
     }
+
+    @Test
+    fun `v136 conversational idioms like more than welcome do not trigger phantom trade cues`() {
+        val chat = "We are friends. If there is anything you wish to know, you are more than welcome to ask. This is an open space."
+        Assert.assertFalse(
+            "Conversational 'more than welcome' without prior draft must not trigger bargaining",
+            com.unciv.logic.negotiation.NegotiationSystem.hasTradeOrBargainingCue(chat, hasPreviousDraft = false)
+        )
+        Assert.assertFalse(
+            "Conversational 'more than welcome' even with a prior draft must not trigger haggling",
+            com.unciv.logic.negotiation.NegotiationSystem.hasTradeOrBargainingCue(chat, hasPreviousDraft = true)
+        )
+        Assert.assertTrue(
+            "Real haggle with prior draft should still trigger",
+            com.unciv.logic.negotiation.NegotiationSystem.hasTradeOrBargainingCue("Give me a bit more then", hasPreviousDraft = true)
+        )
+        Assert.assertTrue(
+            "Explicit trade cue should still trigger without prior draft",
+            com.unciv.logic.negotiation.NegotiationSystem.hasTradeOrBargainingCue("I offer 100 gold for your cotton", hasPreviousDraft = false)
+        )
+    }
 }

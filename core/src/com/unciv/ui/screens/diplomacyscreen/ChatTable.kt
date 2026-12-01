@@ -195,7 +195,6 @@ internal class ChatTable(
         super.setStage(newStage)
         if (newStage == null) {
             events.stopReceiving()
-            PlatformLlm.applyChatOrientation(inChat = false)
         }
     }
 

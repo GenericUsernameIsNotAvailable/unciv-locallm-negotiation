@@ -544,10 +544,7 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             previousDraft = previousDraft
         )
         val wordCount = playerText.trim().split(Regex("""\s+""")).size
-        val hasBargainingCue = Regex(
-            """\b(?:offer|trade|give|pay|gold|gpt|per\s+turn|city|cities|luxury|luxuries|resource|pact|alliance|peace|war|embargo|loan|more|less|sweeten|deal|throw\s+in|chuck)\b|\d+""",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(playerText)
+        val hasBargainingCue = hasTradeOrBargainingCue(playerText, hasPreviousDraft = previousDraft != null)
         val isQuestionOrGreeting = playerText.trim().endsWith("?") || Regex(
             """^(?:hi|hello|hey|greetings|how\s+are|what|who|why|where|when|do\s+you|tell\s+me)\b""",
             RegexOption.IGNORE_CASE
@@ -731,7 +728,7 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             playerText, human.civID, ai.civID, playerLux, aiLux, playerStrat, aiStrat,
             playerCities = playerCities, aiCities = aiCities, aiGold = ai.gold, playerGold = human.gold,
             previousDraft = previousDraft
-        ) ?: semanticHint?.let {
+        ) ?: semanticHint?.takeIf { hasTradeOrBargainingCue(playerText, hasPreviousDraft = previousDraft != null) }?.let {
             SemanticNegotiationParser.toClassicTradeDraft(
                 it, human.civID, ai.civID, playerCities, aiCities, playerLux, aiLux, playerStrat, aiStrat, previousDraft, playerText
             )
@@ -1322,6 +1319,31 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
 
     companion object {
         const val SETTLE_PROMISE_DISTANCE = 6
+
+        private val explicitTradeCue = Regex(
+            """\b(?:offer|trade|give|pay|gold|gpt|per\s+turn|city|cities|luxury|luxuries|resource|pact|alliance|peace|war|embargo|loan|deal|open\s+borders|embassy)\b|\d+""",
+            RegexOption.IGNORE_CASE
+        )
+        private val haggleFollowupCue = Regex(
+            """\b(?:more|less|sweeten|throw\s+in|chuck)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val conversationalMoreIdiom = Regex(
+            """\b(?:more\s+than\s+welcome|more\s+or\s+less|no\s+more|any\s+more|once\s+more|more\s+about|more\s+importantly)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Returns true only when [playerText] contains a real trade/diplomacy bargaining cue.
+         * Follow-up haggle words ("more", "less", "sweeten") only count when a [hasPreviousDraft] is active
+         * and not inside everyday idioms like "you are more than welcome".
+         */
+        fun hasTradeOrBargainingCue(playerText: String, hasPreviousDraft: Boolean): Boolean {
+            if (explicitTradeCue.containsMatchIn(playerText)) return true
+            if (!hasPreviousDraft) return false
+            val cleaned = playerText.replace(conversationalMoreIdiom, " ")
+            return haggleFollowupCue.containsMatchIn(cleaned)
+        }
         const val MAX_REFUSALS_PER_TURN = 3
         const val DMZ_VIOLATION_MIN_UNITS = 2
     }
