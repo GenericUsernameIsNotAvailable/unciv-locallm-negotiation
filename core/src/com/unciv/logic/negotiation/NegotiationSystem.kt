@@ -635,7 +635,8 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             tone.manipulation == ManipulationSignal.FalseOffer ||
             tone.manipulation == ManipulationSignal.FabricatedClaim
 
-        val draft = if (blockDeals) null else (
+        val isStatusReportAboutOtherCiv = isThirdPartyStatusReport(playerText, knownThirdCivs)
+        val draft = if (blockDeals || isStatusReportAboutOtherCiv) null else (
             ProposalParser.parse(playerText, human.civID, ai.civID, knownThirdCivs, knownConstructions, gameInfo.turns)
                 ?: parseConditionalTributeNonAggression(playerText, human.civID, ai.civID, ai.gold, knownThirdCivs, knownConstructions)
                 ?: semanticHint?.let { SemanticNegotiationParser.toDealDraft(it, human.civID, ai.civID, knownThirdCivs, knownConstructions, gameInfo.turns) }
@@ -1067,7 +1068,57 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
     }
 
     fun drainOutboxLinesFor(ai: Civilization, human: Civilization): List<String> {
-        return manager.drainOutboxFor(ai.civID, human.civID).map { msg -> formatOutboxMessage(msg) }
+        val msgs = manager.drainOutboxFor(ai.civID, human.civID)
+        if (msgs.isEmpty()) return emptyList()
+        val pairKey = "${ai.civID}>${human.civID}"
+        val aiName = ai.civName.tr(hideIcons = true)
+        val humanName = human.civName.tr(hideIcons = true)
+        var recordedChronicle = false
+        for (msg in msgs) {
+            val desc = manager.commitment(msg.commitmentId)?.describe() ?: "diplomatic pact"
+            when (msg.kind) {
+                OutboxKind.PlayerBrokeCommitment -> {
+                    ChatStore.recordChronicle(
+                        gameInfo.gameId, gameInfo.chatData, pairKey,
+                        "Turn ${gameInfo.turns}: $humanName BETRAYED their binding promise to you ($desc).",
+                        ::newSession
+                    )
+                    ai.getDiplomacyManager(human)?.addModifier(DiplomaticModifiers.DisrespectfulTone, -25f, limit = -100f)
+                    recordedChronicle = true
+                }
+                OutboxKind.AiBetrayal -> {
+                    ChatStore.recordChronicle(
+                        gameInfo.gameId, gameInfo.chatData, pairKey,
+                        "Turn ${gameInfo.turns}: You ($aiName) BETRAYED your binding promise to $humanName ($desc).",
+                        ::newSession
+                    )
+                    recordedChronicle = true
+                }
+                else -> {}
+            }
+        }
+        if (recordedChronicle) saveChatData()
+        return msgs.map { msg -> formatOutboxMessage(msg) }
+    }
+
+    /** Compact one-line summary of relationship + active binding pacts for the ChatTable header strip. */
+    fun activeTreatySummary(ai: Civilization, human: Civilization): String {
+        val diplo = ai.getDiplomacyManager(human)
+        val rel = if (ai.isAtWarWith(human)) "At War" else (diplo?.relationshipLevel()?.name ?: "Neutral")
+        val active = manager.allCommitments().filter {
+            it.status == CommitmentStatus.Active &&
+                ((it.committer == ai.civID && it.beneficiary == human.civID) ||
+                    (it.committer == human.civID && it.beneficiary == ai.civID))
+        }
+        val parts = ArrayList<String>()
+        if (diplo?.hasFlag(DiplomacyFlags.DeclarationOfFriendship) == true) parts += "Friendship"
+        if (diplo?.hasFlag(DiplomacyFlags.DefensivePact) == true) parts += "Defensive Pact"
+        if (diplo?.hasOpenBorders == true) parts += "Open Borders"
+        for (c in active.take(2)) {
+            parts += c.describe()
+        }
+        val treatyText = if (parts.isEmpty()) "No active binding pacts" else "Active: ${parts.joinToString(" | ")}"
+        return "$rel  -  $treatyText"
     }
 
     private fun formatOutboxMessage(msg: OutboxMessage): String {
@@ -1078,6 +1129,27 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
             OutboxKind.AiBetrayal -> "Circumstances have changed. I am no longer bound by my earlier promise ($desc)."
             OutboxKind.AiCouldNotKeepCommitment -> "Through no choice of my own, I could not fulfil our arrangement ($desc)."
         }
+    }
+
+    /**
+     * Detects when the player is merely reporting a pact they signed with a THIRD civilization
+     * (e.g. "good news, the huns have agreed not to attack us" or "due to having signed a non-aggression pact"),
+     * so we don't mis-parse it as a new pact proposal with the current leader.
+     */
+    private fun isThirdPartyStatusReport(text: String, knownThirdCivs: List<String>): Boolean {
+        val lower = text.lowercase()
+        val mentionsPastAgreement = Regex(
+            """\b(?:have\s+agreed|has\s+agreed|already\s+signed|having\s+signed|just\s+signed|signed\s+a\s+non[- ]aggres+ion)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+        if (!mentionsPastAgreement) return false
+        val asksCurrentLeaderToSign = Regex(
+            """\b(?:let\s+us\s+sign|shall\s+we\s+sign|will\s+you\s+sign|how\s+about\s+(?:a|we)\s+(?:sign|agree))\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+        if (asksCurrentLeaderToSign) return false
+        return knownThirdCivs.any { civId -> civId.length >= 3 && lower.contains(civId.lowercase()) } ||
+            lower.contains("due to having signed")
     }
 
     private fun isFutureConditionalPromise(text: String): Boolean {

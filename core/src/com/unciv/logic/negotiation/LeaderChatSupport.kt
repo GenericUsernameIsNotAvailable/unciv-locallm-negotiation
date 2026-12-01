@@ -398,6 +398,8 @@ object LlmSettings {
     @Volatile private var loadedSettingsDir: String? = null
     @Volatile private var autoDownloadAttemptedDir: String? = null
     @Volatile private var autoDownloadingNow: Boolean = false
+    @Volatile private var lastAutoDownloadError: String? = null
+    private val unloadSeq = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** Set from the console, Settings -> AI Models, or the in-game Model popup. Persisted via [selectModel]. */
     @Volatile var modelOverride: String? = null
@@ -549,10 +551,12 @@ object LlmSettings {
             if (autoDownloadAttemptedDir == dirKey && dirKey.isNotEmpty()) return false
             autoDownloadAttemptedDir = dirKey
             autoDownloadingNow = true
+            lastAutoDownloadError = null
             return try {
                 modelManager.download(fallbackModelSpec(), onProgress)
                 true
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                lastAutoDownloadError = e.message ?: e.javaClass.simpleName
                 false
             } finally {
                 autoDownloadingNow = false
@@ -562,6 +566,8 @@ object LlmSettings {
 
     /** Starts or verifies the local background neural language model when ChatTable opens. */
     fun warmUpBackgroundModel(): String {
+        // Cancel any pending delayed unload from a recently closed diplomacy screen
+        unloadSeq.incrementAndGet()
         if (isUsingOnDevice()) {
             try { onDeviceBackend.warmUp() } catch (_: Throwable) {}
             return statusDescription()
@@ -584,6 +590,8 @@ object LlmSettings {
         return when {
             autoDownloadingNow ->
                 "Downloading fastest model (${fallbackModelSpec().ollamaTag})..."
+            !downloaded && !lastAutoDownloadError.isNullOrBlank() ->
+                "Auto-download failed ($lastAutoDownloadError) - open AI Model Setup"
             preferOnDevice && bridge != null ->
                 "On-Device (${activeSpec.ollamaTag} [$roleTag], ${if (downloaded) "ready" else "not downloaded"})"
             BackgroundLlmRunner.managedStatusLabel != null ->
@@ -623,11 +631,31 @@ object LlmSettings {
         }
     }
 
-    /** Called when DiplomacyScreen closes so background models release their RAM/VRAM back to the game. */
-    fun onDiplomacyClosed() {
-        onDeviceBackend.unload()
+    /**
+     * Called when DiplomacyScreen closes so background models release their RAM/VRAM without freezing the UI thread.
+     * Waits briefly (15s) on a background daemon thread so quickly switching leaders or checking the map keeps the model warm.
+     */
+    fun onDiplomacyClosed(immediate: Boolean = false) {
+        val seq = unloadSeq.incrementAndGet()
         val cfg = current()
         BackgroundLlmRunner.stopManagedModelAsync(cfg.baseUrl, cfg.model)
+        if (immediate) {
+            onDeviceBackend.unload()
+            return
+        }
+        Thread({
+            try {
+                Thread.sleep(15_000L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (unloadSeq.get() == seq) {
+                onDeviceBackend.unload()
+            }
+        }, "Unciv-LLM-Deferred-Unload").apply {
+            isDaemon = true
+            start()
+        }
     }
 }
 

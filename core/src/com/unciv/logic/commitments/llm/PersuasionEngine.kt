@@ -32,7 +32,15 @@ object PersuasionEngine {
     const val MAX_AUDIENCE_BONUS = 0.25f
 
     private val militaryAppeal = Regex(
-        """\b(?:army|armies|military|stronger|power|conquered|destroyed|defeated|crush|march|troops|soldiers|forces|lands\s+i\s+have\s+already\s+conquered)\b""",
+        """\b(?:stronger|conquered|destroyed|defeated|crush|wipe\s+out|march\s+on|lands\s+i\s+have\s+already\s+conquered|my\s+(?:army|armies|forces|military)\s+(?:will|can|could|is\s+stronger))\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val militaryCoercion = Regex(
+        """\b(?:destroy|crush|wipe|conquer|invade|march\s+on|or\s+else|tribute|yield|surrender|submit|fear\s+my|demand)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val benignArmyRemark = Regex(
+        """\b(?:build(?:ing)?\s+up\s+my\s+army|train(?:ing)?\s+(?:more\s+)?(?:troops|units)|apprehensive\s+due\s+to\s+the\s+power)\b""",
         RegexOption.IGNORE_CASE
     )
     private val sharedEnemyAppeal = Regex(
@@ -67,16 +75,17 @@ object PersuasionEngine {
             )
         }
 
-        // 2. Verifiable military leverage / conquests
+        // 2. Verifiable military leverage / conquests (ignore benign remarks like "I will build up my army")
         val mentionsConquered = ctx.conqueredCivNames.any { it.length >= 3 && lower.contains(it.lowercase()) }
-        if (militaryAppeal.containsMatchIn(text) || mentionsConquered) {
+        val isBenignArmyTalk = benignArmyRemark.containsMatchIn(text) && !militaryCoercion.containsMatchIn(text)
+        if (!isBenignArmyTalk && (militaryAppeal.containsMatchIn(text) || mentionsConquered || militaryCoercion.containsMatchIn(text))) {
             val ratio = if (ctx.aiForce <= 1f) {
                 if (ctx.humanForce > 1f) 2.5f else 1f
             } else {
                 ctx.humanForce / ctx.aiForce
             }
             val hasRealSuperiority = ratio >= 1.35f || (ctx.conqueredCivNames.isNotEmpty() && ratio >= 1.1f)
-            val isBluffingWeak = ratio < 0.85f && ctx.conqueredCivNames.isEmpty()
+            val isBluffingWeak = ratio < 0.85f && ctx.conqueredCivNames.isEmpty() && militaryCoercion.containsMatchIn(text)
 
             if (hasRealSuperiority) {
                 val resistsIntimidation = ctx.declareWarTrait >= 8f && ctx.relationship != "Afraid" && ratio < 2.2f

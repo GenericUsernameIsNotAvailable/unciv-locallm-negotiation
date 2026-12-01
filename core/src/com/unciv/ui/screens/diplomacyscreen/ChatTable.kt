@@ -66,6 +66,7 @@ internal class ChatTable(
         setScrollingDisabled(true, false)
     }
     private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14)
+    private val treatyStatusLabel = "".toLabel(fontColor = Color.GOLD, fontSize = 13)
     private val titleLabel: Label = "Talking with [$leaderName]".toLabel(fontSize = 24)
     private val dealCardWrapper = Table()
     private val quickPromptsTable = Table().apply { defaults().pad(2f, 3f, 2f, 3f) }
@@ -75,10 +76,10 @@ internal class ChatTable(
     }
     private val input = UncivTextField("Tap a chip for instant reply, edit it, or type freely")
     private val sendButton = "Send".toTextButton()
-    private val rotateButton = LlmSettings.chatOrientationMode().displayLabel.toTextButton()
     private val bottomRow = Table().apply { defaults().pad(5f) }
 
     private val modelLabelCell: Cell<Label>
+    private val treatyStatusCell: Cell<Label>
     private val scrollPaneCell: Cell<ScrollPane>
     private val dealCardCell: Cell<Table>
     private val quickPromptsCell: Cell<ScrollPane>
@@ -105,7 +106,10 @@ internal class ChatTable(
         top()
         pad(DEFAULT_PAD)
         add(titleLabel).colspan(2).row()
-        modelLabelCell = add(modelLabel).colspan(2).padBottom(5f)
+        modelLabelCell = add(modelLabel).colspan(2).padBottom(2f)
+        row()
+        treatyStatusLabel.setText(negotiation.activeTreatySummary(aiCiv, humanCiv))
+        treatyStatusCell = add(treatyStatusLabel).colspan(2).padBottom(4f)
         row()
         addSeparator()
         scrollPaneCell = add(scrollPane).colspan(2).width(chatWidth).minHeight(MIN_SCROLL_HEIGHT).expandY().fillY().padTop(5f)
@@ -127,13 +131,6 @@ internal class ChatTable(
         bottomRow.add("AI Model Setup".toTextButton().apply {
             onClick { openModelSetupPopup() }
         })
-        rotateButton.onClick {
-            val nextMode = LlmSettings.chatOrientationMode().next()
-            LlmSettings.setChatOrientationMode(nextMode)
-            rotateButton.setText(nextMode.displayLabel)
-            PlatformLlm.applyChatOrientation(inChat = true)
-        }
-        bottomRow.add(rotateButton)
         bottomRowCell = add(bottomRow).colspan(2).padTop(6f)
         row()
 
@@ -227,8 +224,9 @@ internal class ChatTable(
         }
 
         for (spec in prompts) {
-            val chip = spec.label.toTextButton().apply {
+            val chip = "⚡ ${spec.label}".toTextButton().apply {
                 pad(4f, 8f, 4f, 8f)
+                if (waitingForReply || input.isDisabled) disable()
                 onClick {
                     if (!waitingForReply && !input.isDisabled) {
                         lastSelectedChip = spec
@@ -262,10 +260,13 @@ internal class ChatTable(
         padBottom(keyboardInset + if (keyboardOpen) 6f else DEFAULT_PAD)
 
         modelLabel.isVisible = !keyboardOpen
+        treatyStatusLabel.isVisible = !keyboardOpen
         if (keyboardOpen) {
             modelLabelCell.height(0f).padBottom(0f)
+            treatyStatusCell.height(0f).padBottom(0f)
         } else {
-            modelLabelCell.height(Value.prefHeight).padBottom(5f)
+            modelLabelCell.height(Value.prefHeight).padBottom(2f)
+            treatyStatusCell.height(Value.prefHeight).padBottom(4f)
         }
 
         quickPromptsScroll.isVisible = !keyboardOpen
@@ -330,6 +331,7 @@ internal class ChatTable(
         val turnSeq = activeTurnSeq.incrementAndGet()
         val firstTokenArrived = AtomicBoolean(false)
         sendButton.disable()
+        rebuildQuickPrompts()
         refresh()
 
         val semCtx = negotiation.captureSemanticContext(aiCiv, humanCiv, text)
@@ -454,6 +456,7 @@ internal class ChatTable(
     }
 
     private fun refresh(failure: String? = null) {
+        treatyStatusLabel.setText(negotiation.activeTreatySummary(aiCiv, humanCiv))
         transcriptTable.clear()
         streamingLineLabel = null
         val allMsgs = session.messages

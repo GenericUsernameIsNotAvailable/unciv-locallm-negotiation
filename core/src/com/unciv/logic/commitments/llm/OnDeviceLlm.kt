@@ -28,7 +28,7 @@ data class MobileModelSpec(
     val isLegacy: Boolean = false
 ) {
     companion object {
-        const val RECOMMENDED_DEFAULT_TAG = "llama3.2:3b"
+        const val RECOMMENDED_DEFAULT_TAG = "lfm2.5:1.2b"
         const val FASTEST_FALLBACK_ID = "lfm2.5-1.2b-q4"
 
         val CATALOG: List<MobileModelSpec> = listOf(
@@ -40,7 +40,7 @@ data class MobileModelSpec(
                 recommendedRamGb = 6,
                 downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
                 ollamaTag = "llama3.2:3b",
-                roleHint = "Best all-rounder (~2-3s) - Strongest balance of natural conversation, speed, and staying in character",
+                roleHint = "Best balanced upgrade (~2-3s) - Richer natural conversation and personality than 1.2B",
                 bestFor = "Best all-rounder: natural dialogue, personality, and deal awareness",
                 speedLabel = "~2-3s",
                 caveat = "Requires ~2.0 GB storage"
@@ -54,7 +54,7 @@ data class MobileModelSpec(
                 downloadUrl = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
                 ollamaTag = "lfm2.5:1.2b",
                 roleHint = "Fastest Fallback (~1s) - Only model auto-downloaded on first run (<1 GB RAM)",
-                bestFor = "Instant replies & minimal storage (only model auto-downloaded)",
+                bestFor = "Out-of-the-box Default & Fastest Fallback: instant replies & minimal storage",
                 speedLabel = "~1s",
                 caveat = "Fast banter, lighter on complex nuance"
             ),

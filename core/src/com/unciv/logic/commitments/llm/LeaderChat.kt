@@ -349,7 +349,8 @@ object CommitmentGuard {
         Regex("""\byou have (?:my|our) (?:word|pledge|promise|oath|blessing)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:i|we)(?:\s+|'ll\s*)(?:will\s+|shall\s+)?(?:gladly\s+|happily\s+|surely\s+)?(?:give|send|pay|grant|provide|lend|cede|transfer|deliver)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bour\s+(?:alliance|pact|treaty|agreement|friendship)\s+is\b""", RegexOption.IGNORE_CASE),
-        Regex("""\bthank you for (?:your|the)\s+(?:\w+\s+){0,2}(?:gift|generosity|gold|offer|payment)\b""", RegexOption.IGNORE_CASE)
+        Regex("""\bthank you for (?:your|the)\s+(?:\w+\s+){0,2}(?:gift|generosity|gold|offer|payment)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:i|we)(?:\s+|'ll\s*)(?:will\s+|shall\s+)(?:gladly\s+|surely\s+)?(?:defend|protect|aid|assist|support|stand\s+by)\s+(?:you|your|[A-Z][a-z]+)\b""", RegexOption.IGNORE_CASE)
     )
 
     private val negativeActionPromise = Regex(
@@ -431,7 +432,9 @@ object ReplyCleaner {
         text = text.replace(quoteMarks, "")
         text = text.replace(Regex("""\s+"""), " ").trim()
         if (text.length > MAX_LENGTH) text = shorten(text)
-        return text.ifBlank { null }
+        // Reject punctuation-only / symbol-only artifacts (e.g. ".") so they trigger a clean retry
+        if (text.isBlank() || !text.any { it.isLetterOrDigit() }) return null
+        return text
     }
 
     /** Cuts at the last sentence end that fits, or hard-cuts with an ellipsis if there is none. */
@@ -569,6 +572,7 @@ class ChatSession(
                 trackedVerbalBluff = true
             } else if (problem != Problem.None) {
                 retried = true
+                onStreamText?.invoke("…")
                 val retryRequest = when (problem) {
                     Problem.Agreement -> request.copy(system = request.system + "\n" + FIRM_REMINDER, temperature = 0.5f)
                     Problem.ContradictsAcceptance -> request.copy(system = request.system + "\n" + ACCEPTANCE_REMINDER, temperature = 0.4f)

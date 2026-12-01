@@ -431,4 +431,37 @@ class Stage14Tests {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `v135 defaults to LFM2_5 1_2B, rejects punctuation-only replies, catches verbal defence promises, and avoids benign army backfire`() {
+        Assert.assertEquals("lfm2.5:1.2b", com.unciv.logic.commitments.llm.MobileModelSpec.RECOMMENDED_DEFAULT_TAG)
+        Assert.assertEquals("lfm2.5:1.2b", com.unciv.logic.negotiation.LlmSettings.DEFAULT_MODEL)
+
+        Assert.assertNull("Single dot reply must be rejected", ReplyCleaner.clean(".", "Gustavus Adolphus"))
+        Assert.assertNull("Ellipsis-only reply must be rejected", ReplyCleaner.clean("...", "Gustavus Adolphus"))
+
+        Assert.assertTrue(
+            "Verbal defence promise must be caught by CommitmentGuard",
+            com.unciv.logic.commitments.llm.CommitmentGuard.makesCommitment("Still, if it comes to it, I will defend Egypt against the Huns.")
+        )
+
+        val ctx = com.unciv.logic.commitments.llm.PersuasionContext(
+            leaderName = "Gustavus Adolphus",
+            relationship = "Friend",
+            atWar = false,
+            humanForce = 50f,
+            aiForce = 120f,
+            sharedEnemies = emptyList(),
+            conqueredCivNames = emptyList(),
+            diplomacyTrait = 7f,
+            commerceTrait = 6f,
+            declareWarTrait = 4f,
+            loyalTrait = 7f
+        )
+        val benign = com.unciv.logic.commitments.llm.PersuasionEngine.evaluate(
+            "okay, i will build up my army. in the meantime, how about a non-aggression pact?",
+            ctx
+        )
+        Assert.assertFalse("Benign 'build up my army' must NOT backfire as an empty threat", benign?.backfired == true)
+    }
 }

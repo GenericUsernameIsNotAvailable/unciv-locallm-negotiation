@@ -40,9 +40,9 @@ internal class AiModelsTab(
         add(folderLabel).colspan(2).center().padBottom(6f).row()
 
         val guideText = "How models work:\n" +
-            "- ★ Default is your preferred leader voice (saved across restarts).\n" +
-            "- ⚡ Fastest Fallback (LFM2.5 1.2B, ~730 MB) is the ONLY model downloaded automatically so the app stays lightweight. It runs automatically if your Default isn't downloaded.\n" +
-            "- Every model below completes all core negotiation features. Download a larger model only if you want richer prose."
+            "- ★ Default starts on LiquidAI LFM2.5 1.2B (~730 MB) for instant ~1s replies and minimal storage.\n" +
+            "- ⚡ Fastest Fallback (LFM2.5 1.2B) is only auto-downloaded when zero models exist on disk, so upgrading never adds unwanted storage.\n" +
+            "- Every primary model below completes all core negotiation features. Optional larger models (Llama 3.2 3B, Qwen 3.5 2B, Gemma 3 4B) offer richer prose if you wish to download them."
         val guideLabel = guideText.toLabel(Color.LIGHT_GRAY, 13).apply { wrap = true }
         add(guideLabel).colspan(2).width(CARD_WIDTH).left().padBottom(8f).row()
         addSeparator()
@@ -214,7 +214,7 @@ internal class AiModelsTab(
         if (isDownloaded) {
             val deleteBtn = "Delete".toTextButton().apply {
                 onClick {
-                    LlmSettings.onDiplomacyClosed()
+                    LlmSettings.onDiplomacyClosed(immediate = true)
                     LlmSettings.modelManager.deleteModel(spec)
                     rebuildContent()
                 }
