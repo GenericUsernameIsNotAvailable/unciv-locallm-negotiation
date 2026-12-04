@@ -5,6 +5,15 @@ import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.negotiation.LlmSettings
 import com.unciv.logic.negotiation.ReplyLengthPreset
+import com.unciv.logic.commitments.tts.HttpTtsBackend
+import com.unciv.logic.commitments.tts.LeaderVoiceDirector
+import com.unciv.logic.commitments.tts.PlatformHardwareProfile
+import com.unciv.logic.commitments.tts.TtsBackendType
+import com.unciv.logic.commitments.tts.TtsExpressionLevel
+import com.unciv.logic.commitments.tts.TtsHardwareTier
+import com.unciv.logic.commitments.tts.TtsModelManager
+import com.unciv.logic.commitments.tts.TtsModelSpec
+import com.unciv.logic.commitments.tts.TtsSettings
 import com.unciv.ui.components.extensions.addSeparator
 import com.unciv.ui.components.extensions.disable
 import com.unciv.ui.components.extensions.enable
@@ -27,6 +36,12 @@ internal class AiModelsTab(
     private val customStatusLabel = "".toLabel(Color.LIGHT_GRAY, 13)
     private var showLegacyModels = false
     private var showTuningSection = true
+    private var showTtsSection = true
+    private val ttsModelManager = TtsModelManager()
+    private val ttsServerUrlField = UncivTextField("http://127.0.0.1:8080").apply { text = TtsSettings.serverUrl() }
+    private val ttsVoiceNameField = UncivTextField("tara").apply { text = TtsSettings.httpVoiceName() }
+    private val ttsCustomUrlField = UncivTextField("https://huggingface.co/.../resolve/main/tts-model.gguf")
+    private val ttsStatusLabel = "".toLabel(Color.LIGHT_GRAY, 13)
 
     override fun lateInitialize() {
         rebuildContent()
@@ -77,6 +92,7 @@ internal class AiModelsTab(
         }
 
         addTuningSection()
+        addTtsSection()
 
         addHeader("Add Custom GGUF Model (Bring Your Own)")
         val customNote = "Paste a direct Hugging Face .gguf link (e.g. bartowski, ggml-org, unsloth, LiquidAI) or drop any .gguf into the Storage folder above. Chat templates are auto-detected."
@@ -396,6 +412,292 @@ internal class AiModelsTab(
             }
         }
         card.add(resetBtn).colspan(2).left().padTop(2f).row()
+
+        add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
+        addSeparator()
+    }
+
+    private fun addTtsSection() {
+        addHeader("Leader Voice (Expressive TTS)")
+        val toggleText = if (showTtsSection) "Hide Leader Voice Settings" else "Show Leader Voice Settings (Chatterbox / Orpheus / PocketTTS / Custom)"
+        val toggleBtn = toggleText.toTextButton().apply {
+            onClick {
+                showTtsSection = !showTtsSection
+                rebuildContent()
+            }
+        }
+        add(toggleBtn).colspan(2).left().padBottom(6f).row()
+        if (!showTtsSection) {
+            addSeparator()
+            return
+        }
+
+        val rec = PlatformHardwareProfile.currentRecommendation()
+        val card = Table(BaseScreen.skin).apply {
+            pad(8f)
+            defaults().left().pad(3f)
+        }
+
+        // Hardware Compatibility Badge
+        val badgeColor = when (rec.tier) {
+            TtsHardwareTier.Desktop, TtsHardwareTier.FlagshipMobile -> Color.LIME
+            TtsHardwareTier.MidRangeMobile -> Color.GOLD
+            TtsHardwareTier.ConstrainedMobile -> Color.SALMON
+        }
+        card.add(rec.badgeText.toLabel(badgeColor, 14).apply { wrap = true }).colspan(2).width(CARD_WIDTH - 24f).left().row()
+        card.add(rec.explanation.toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // Master Enable Toggle
+        val enabled = TtsSettings.isEnabled()
+        val masterBtn = (if (enabled) "Enable Leader Voices: ON" else "Enable Leader Voices: OFF (Opt-In)").toTextButton().apply {
+            onClick {
+                TtsSettings.setEnabled(!enabled)
+                rebuildContent()
+            }
+        }
+        card.add(masterBtn).colspan(2).left().padBottom(4f).row()
+
+        // Experimental Override on Constrained Mobile
+        if (rec.tier == TtsHardwareTier.ConstrainedMobile) {
+            val exp = TtsSettings.experimentalOverride()
+            val expBtn = (if (exp) "Allow Experimental Local Override: ON" else "Allow Experimental Local Override: OFF").toTextButton().apply {
+                onClick {
+                    TtsSettings.setExperimentalOverride(!exp)
+                    rebuildContent()
+                }
+            }
+            card.add(expBtn).colspan(2).left().padBottom(4f).row()
+        }
+
+        // Backend Selector
+        val currentBackend = TtsSettings.backend()
+        card.add("Voice Backend:".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val backendRow = Table().apply { defaults().padRight(6f) }
+        for (bType in TtsBackendType.entries) {
+            val isSel = bType == currentBackend
+            val shortLabel = when (bType) {
+                TtsBackendType.Off -> "Off"
+                TtsBackendType.LocalChatterbox -> "Local TTS"
+                TtsBackendType.HttpServer -> "LAN / HTTP Server"
+            }
+            val btn = (if (isSel) "* $shortLabel" else shortLabel).toTextButton().apply {
+                if (isSel) disable()
+                onClick {
+                    TtsSettings.setBackend(bType)
+                    rebuildContent()
+                }
+            }
+            backendRow.add(btn)
+        }
+        card.add(backendRow).colspan(2).left().padBottom(6f).row()
+
+        // Expression Cues & Volume
+        val currentExpr = TtsSettings.expressionLevel()
+        card.add("Expression Cues ([sigh], [chuckle], [gasp]):".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val exprRow = Table().apply { defaults().padRight(6f) }
+        for (lvl in TtsExpressionLevel.entries) {
+            val isSel = lvl == currentExpr
+            val btn = (if (isSel) "* ${lvl.displayLabel}" else lvl.displayLabel).toTextButton().apply {
+                if (isSel) disable()
+                onClick {
+                    TtsSettings.setExpressionLevel(lvl)
+                    rebuildContent()
+                }
+            }
+            exprRow.add(btn)
+        }
+        card.add(exprRow).colspan(2).left().padBottom(6f).row()
+
+        val volPct = (TtsSettings.volume() * 100f).toInt()
+        card.add("Voice Volume: $volPct%".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val volRow = Table().apply { defaults().padRight(6f) }
+        volRow.add("-10%".toTextButton().apply {
+            if (TtsSettings.volume() <= 0.05f) disable()
+            onClick { TtsSettings.setVolume(TtsSettings.volume() - 0.10f); rebuildContent() }
+        })
+        volRow.add("85% (Default)".toTextButton().apply {
+            onClick { TtsSettings.setVolume(TtsSettings.DEFAULT_VOLUME); rebuildContent() }
+        })
+        volRow.add("+10%".toTextButton().apply {
+            if (TtsSettings.volume() >= 0.99f) disable()
+            onClick { TtsSettings.setVolume(TtsSettings.volume() + 0.10f); rebuildContent() }
+        })
+        card.add(volRow).colspan(2).left().padBottom(6f).row()
+
+        // HTTP / LAN Server Config (when HttpServer selected)
+        if (currentBackend == TtsBackendType.HttpServer) {
+            card.add("LAN / Local TTS Server URL (Orpheus / Chatterbox / OpenAI /v1/audio/speech):".toLabel(Color.SKY, 13)).colspan(2).left().row()
+            ttsServerUrlField.text = TtsSettings.serverUrl()
+            card.add(ttsServerUrlField).colspan(2).width(CARD_WIDTH - 24f).padBottom(4f).row()
+            card.add("Default Voice Name (e.g. tara, leo, dan, zac):".toLabel(Color.SKY, 13)).colspan(2).left().row()
+            ttsVoiceNameField.text = TtsSettings.httpVoiceName()
+            card.add(ttsVoiceNameField).colspan(2).width(CARD_WIDTH - 24f).padBottom(4f).row()
+
+            val httpBtnRow = Table().apply { defaults().padRight(8f) }
+            httpBtnRow.add("Save Server Settings".toTextButton().apply {
+                onClick {
+                    TtsSettings.setServerUrl(ttsServerUrlField.text)
+                    TtsSettings.setHttpVoiceName(ttsVoiceNameField.text)
+                    ttsStatusLabel.setText("Saved TTS server: ${TtsSettings.serverUrl()} (voice: ${TtsSettings.httpVoiceName()})")
+                    rebuildContent()
+                }
+            })
+            httpBtnRow.add("Test Connection & Voice".toTextButton().apply {
+                onClick {
+                    TtsSettings.setServerUrl(ttsServerUrlField.text)
+                    TtsSettings.setHttpVoiceName(ttsVoiceNameField.text)
+                    disable()
+                    setText("Testing...")
+                    Concurrency.run("Test HTTP TTS") {
+                        val result = try {
+                            HttpTtsBackend().testConnection(TtsSettings.serverUrl(), TtsSettings.httpVoiceName())
+                        } catch (e: Throwable) {
+                            "Connection failed: ${e.message ?: e.javaClass.simpleName}"
+                        }
+                        launchOnGLThread {
+                            enable()
+                            setText("Test Connection & Voice")
+                            ttsStatusLabel.setText(result)
+                            rebuildContent()
+                        }
+                    }
+                }
+            })
+            card.add(httpBtnRow).colspan(2).left().padBottom(6f).row()
+        }
+
+        // Local TTS Model Pack Catalogue (Chatterbox Turbo Q4/Q8, PocketTTS Optional Mobile, Custom TTS)
+        card.add("Local Voice Model Packs (On-Demand Download):".toLabel(Color.GOLD, 14)).colspan(2).left().padTop(4f).row()
+        val selectedTtsId = TtsSettings.selectedModelId()
+        for (spec in ttsModelManager.allModels()) {
+            val isSel = spec.id.equals(selectedTtsId, ignoreCase = true)
+            val isDl = ttsModelManager.isDownloaded(spec)
+            val sizeStr = if (spec.approxSizeMb >= 1000) {
+                String.format(Locale.ROOT, "%.2f GB", spec.approxSizeMb / 1000f)
+            } else {
+                "${spec.approxSizeMb} MB"
+            }
+            val titleColor = when {
+                isSel -> Color.GOLD
+                spec.isLightweightMobile -> Color.CYAN
+                else -> Color.WHITE
+            }
+            val badge = buildString {
+                if (isSel) append("[ACTIVE] ")
+                if (spec.id == TtsModelSpec.DEFAULT_MODEL_ID) append("[DEFAULT] ")
+                if (spec.isLightweightMobile) append("[MOBILE LITE] ")
+            }
+            card.add("$badge${spec.displayName}  (~$sizeStr | ${spec.recommendedRamGb} GB+ RAM)".toLabel(titleColor, 13).apply { wrap = true })
+                .colspan(2).width(CARD_WIDTH - 24f).left().row()
+            if (spec.bestFor.isNotBlank()) {
+                card.add("Best for: ${spec.bestFor}".toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true })
+                    .colspan(2).width(CARD_WIDTH - 24f).left().row()
+            }
+            if (spec.caveat.isNotBlank()) {
+                card.add("Note: ${spec.caveat}".toLabel(Color.SALMON, 11).apply { wrap = true })
+                    .colspan(2).width(CARD_WIDTH - 24f).left().padBottom(2f).row()
+            }
+
+            val packBtns = Table().apply { defaults().padRight(6f) }
+            packBtns.add((if (isSel) "Selected" else "Select").toTextButton().apply {
+                if (isSel) disable()
+                onClick {
+                    TtsSettings.setSelectedModelId(spec.id)
+                    rebuildContent()
+                }
+            })
+            if (!spec.isCustom) {
+                packBtns.add((if (isDl) "Downloaded ($sizeStr)" else "Download ($sizeStr)").toTextButton().apply {
+                    if (isDl) disable()
+                    onClick {
+                        disable()
+                        setText("Downloading...")
+                        Concurrency.run("Download TTS Pack") {
+                            try {
+                                ttsModelManager.download(spec) { doneMb, totalMb ->
+                                    launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
+                                }
+                                launchOnGLThread {
+                                    ttsStatusLabel.setText("Downloaded & verified: ${spec.displayName}")
+                                    rebuildContent()
+                                }
+                            } catch (e: Throwable) {
+                                launchOnGLThread {
+                                    enable()
+                                    setText("Retry Download ($sizeStr)")
+                                    ttsStatusLabel.setText("TTS download failed: ${e.message}")
+                                    rebuildContent()
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            if (isDl) {
+                packBtns.add("Verify".toTextButton().apply {
+                    onClick {
+                        val ok = ttsModelManager.verifySha256(ttsModelManager.modelFile(spec), spec.expectedSha256)
+                        ttsStatusLabel.setText(if (ok) "Verified OK: ${spec.fileName}" else "Verification failed for ${spec.fileName}")
+                        rebuildContent()
+                    }
+                })
+                packBtns.add("Delete".toTextButton().apply {
+                    onClick {
+                        ttsModelManager.deleteModel(spec)
+                        ttsStatusLabel.setText("Deleted ${spec.fileName}")
+                        rebuildContent()
+                    }
+                })
+            }
+            card.add(packBtns).colspan(2).left().padBottom(6f).row()
+        }
+
+        // Custom TTS Model URL / Drop Helper
+        card.add("Add Custom TTS Model (e.g. PocketTTS or custom GGUF/ONNX URL):".toLabel(Color.SKY, 13)).colspan(2).left().row()
+        card.add(ttsCustomUrlField).colspan(2).width(CARD_WIDTH - 24f).padBottom(4f).row()
+        card.add("Download Custom TTS".toTextButton().apply {
+            onClick {
+                val url = ttsCustomUrlField.text.trim()
+                if (url.isEmpty()) {
+                    ttsStatusLabel.setText("Paste a direct https://...gguf or .onnx TTS URL first.")
+                    rebuildContent()
+                    return@onClick
+                }
+                disable()
+                setText("Downloading custom TTS...")
+                Concurrency.run("Download Custom TTS") {
+                    try {
+                        val added = ttsModelManager.downloadCustomUrl(url) { doneMb, totalMb ->
+                            launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
+                        }
+                        TtsSettings.setSelectedModelId(added.id)
+                        launchOnGLThread {
+                            ttsCustomUrlField.text = ""
+                            ttsStatusLabel.setText("Added & selected custom TTS: ${added.fileName}")
+                            rebuildContent()
+                        }
+                    } catch (e: Throwable) {
+                        launchOnGLThread {
+                            enable()
+                            setText("Download Custom TTS")
+                            ttsStatusLabel.setText("Custom TTS download failed: ${e.message}")
+                            rebuildContent()
+                        }
+                    }
+                }
+            }
+        }).colspan(2).left().padBottom(6f).row()
+
+        // Custom Reference Clip Folder Helper
+        card.add(
+            "Voice Cloning Clips Folder (5-30s .wav/.mp3): ${LeaderVoiceDirector.voicesDirectory().absolutePath}"
+                .toLabel(Color.GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
+
+        if (ttsStatusLabel.text.length > 0) {
+            ttsStatusLabel.wrap = true
+            card.add(ttsStatusLabel).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
+        }
 
         add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
         addSeparator()

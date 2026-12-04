@@ -105,6 +105,7 @@ class SpeechCadenceController : SpeechActivityDriver {
     private val queue = ArrayDeque<Pulse>()
     private var stepAccumulator = 0f
     private var externalAudioHoldSeconds = 0f
+    @Volatile var ttsAudioPriorityActive: Boolean = false
 
     override var currentMouthShape: MouthShape = MouthShape.CLOSED
         private set
@@ -129,11 +130,12 @@ class SpeechCadenceController : SpeechActivityDriver {
     }
 
     override fun onTokenChunk(chunk: String) {
-        if (chunk.isEmpty()) return
+        if (chunk.isEmpty() || ttsAudioPriorityActive) return
         enqueueTextPulses(chunk, maxQueued = MAX_QUEUED_PULSES)
     }
 
     override fun onFullUtterance(text: String) {
+        if (ttsAudioPriorityActive) return
         queue.clear()
         // Cap hybrid instant utterance animation to ~3.2s so it feels crisp and natural
         enqueueTextPulses(text.take(140), maxQueued = 58)
@@ -300,6 +302,11 @@ internal class LeaderPortraitActor(
     override fun onTokenChunk(chunk: String) = cadence.onTokenChunk(chunk)
     override fun onFullUtterance(text: String) = cadence.onFullUtterance(text)
     override fun stopSpeaking() = cadence.stopSpeaking()
+
+    fun setTtsAudioPriority(active: Boolean) {
+        cadence.ttsAudioPriorityActive = active
+        if (active) cadence.stopSpeaking()
+    }
     override val currentMouthShape: MouthShape get() = cadence.currentMouthShape
     override val currentAmplitude: Float get() = cadence.currentAmplitude
     override val isSpeaking: Boolean get() = cadence.isSpeaking

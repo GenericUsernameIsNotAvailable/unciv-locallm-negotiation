@@ -801,6 +801,10 @@ class OnDeviceLlmBackend(
         }
     }
 
+    /** Returns true when a native GGUF model is currently resident in RAM. */
+    val isModelLoaded: Boolean
+        get() = bridgeProvider()?.isLoaded == true
+
     /** Frees the native model from mobile RAM when the player leaves the diplomacy screen. */
     fun unload() {
         synchronized(lock) {
@@ -811,6 +815,9 @@ class OnDeviceLlmBackend(
             loadedPath = null
         }
     }
+
+    /** Called by Swap-Mode TTS on 8 GB mobile devices when free RAM is below threshold before loading TTS. */
+    fun unloadForSwapMode() = unload()
 }
 
 /**

@@ -32,6 +32,20 @@ open class AndroidLauncher : AndroidApplication() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.unciv.logic.commitments.tts.PlatformHardwareProfile.snapshotProvider = {
+            val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            val totalMb = (mi.totalMem / (1024L * 1024L)).coerceAtLeast(2048L)
+            val availMb = (mi.availMem / (1024L * 1024L)).coerceAtLeast(512L)
+            com.unciv.logic.commitments.tts.DeviceMemorySnapshot(
+                isDesktop = false,
+                totalRamMb = totalMb,
+                availableRamMb = availMb,
+                cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2),
+                hasGpuOffload = false
+            )
+        }
         com.unciv.logic.negotiation.PlatformLlm.orientationHandler = { _, inChat ->
             runOnUiThread {
                 requestedOrientation = if (inChat) {
@@ -192,5 +206,10 @@ open class AndroidLauncher : AndroidApplication() {
         val saverLoader = UncivFiles.saverLoader as AndroidSaverLoader
         saverLoader.onActivityResult(requestCode, data)
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.unciv.logic.commitments.tts.TtsSafetyGuard.onTrimMemory(level)
     }
 }

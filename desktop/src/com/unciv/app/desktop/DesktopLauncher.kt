@@ -38,6 +38,24 @@ internal object DesktopLauncher {
 
     @JvmStatic
     fun main(arg: Array<String>) {
+        com.unciv.logic.commitments.tts.PlatformHardwareProfile.snapshotProvider = {
+            val osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+            val totalBytes = try {
+                (osBean.javaClass.getMethod("getTotalMemorySize").invoke(osBean) as? Long) ?: 0L
+            } catch (_: Throwable) { 0L }
+            val freeBytes = try {
+                (osBean.javaClass.getMethod("getFreeMemorySize").invoke(osBean) as? Long) ?: 0L
+            } catch (_: Throwable) { 0L }
+            val totalMb = if (totalBytes > 0L) totalBytes / (1024L * 1024L) else 16_384L
+            val availMb = if (freeBytes > 0L) freeBytes / (1024L * 1024L) else (totalMb / 2L)
+            com.unciv.logic.commitments.tts.DeviceMemorySnapshot(
+                isDesktop = true,
+                totalRamMb = totalMb,
+                availableRamMb = availMb,
+                cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(4),
+                hasGpuOffload = true
+            )
+        }
 
         // Find the index of the "-creategame" parameter
         val createGameArg = arg.find { it.startsWith("--creategame=") }

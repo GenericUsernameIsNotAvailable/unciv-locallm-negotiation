@@ -23,6 +23,11 @@ import com.unciv.logic.negotiation.ChatStore
 import com.unciv.logic.negotiation.LlmSettings
 import com.unciv.logic.negotiation.PlatformLlm
 import com.unciv.logic.negotiation.PreparedChatTurn
+import com.unciv.logic.commitments.tts.DiplomacyVoiceEvent
+import com.unciv.logic.commitments.tts.LeaderVoiceDirector
+import com.unciv.logic.commitments.tts.TtsAudioPlayer
+import com.unciv.logic.commitments.tts.TtsSettings
+import com.unciv.models.ruleset.nation.PersonalityValue
 import com.unciv.logic.trade.Trade
 import com.unciv.ui.components.extensions.addSeparator
 import com.unciv.ui.components.extensions.disable
@@ -73,7 +78,30 @@ internal class ChatTable(
     private val headerRow = Table()
     private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14)
     private val treatyStatusLabel = "".toLabel(fontColor = Color.GOLD, fontSize = 13)
+    private val voiceStatusLabel = "".toLabel(fontColor = Color.CYAN, fontSize = 12)
+    private val muteVoiceButton = "Mute".toTextButton()
+    private val skipVoiceButton = "Skip".toTextButton()
+    private val voiceControlsRow = Table().apply { defaults().padRight(4f) }
     private val titleLabel: Label = "Talking with [$leaderName]".toLabel(fontSize = 22)
+    private val voiceProfile = LeaderVoiceDirector.resolveProfile(
+        civName = aiCiv.civName,
+        leaderName = leaderName,
+        declareWarTrait = aiCiv.getPersonality()[PersonalityValue.DeclareWar],
+        diplomacyTrait = aiCiv.getPersonality()[PersonalityValue.Diplomacy]
+    )
+    private var currentMood: LeaderMoodState = LeaderMoodState.NEUTRAL
+    private val ttsPlayer = TtsAudioPlayer(
+        onAmplitude = { rms ->
+            com.badlogic.gdx.Gdx.app?.postRunnable {
+                portraitActor.onAudioAmplitude(rms)
+            }
+        },
+        onStatusChanged = { status ->
+            com.badlogic.gdx.Gdx.app?.postRunnable {
+                voiceStatusLabel.setText(status.orEmpty())
+            }
+        }
+    )
     private val dealCardWrapper = Table()
     private val quickPromptsTable = Table().apply { defaults().pad(2f, 3f, 2f, 3f) }
     private val quickPromptsScroll = ScrollPane(quickPromptsTable, BaseScreen.skin).apply {
@@ -87,6 +115,7 @@ internal class ChatTable(
     private val portraitCell: Cell<LeaderPortraitActor>
     private val modelLabelCell: Cell<Label>
     private val treatyStatusCell: Cell<Label>
+    private val voiceControlsCell: Cell<Table>
     private val scrollPaneCell: Cell<ScrollPane>
     private val dealCardCell: Cell<Table>
     private val quickPromptsCell: Cell<ScrollPane>
@@ -120,6 +149,21 @@ internal class ChatTable(
         treatyStatusCell = headerTextCol.add(treatyStatusLabel).left().padBottom(2f)
         headerTextCol.row()
 
+        muteVoiceButton.onClick {
+            val nowMuted = ttsPlayer.toggleMute()
+            muteVoiceButton.setText(if (nowMuted) "Unmute" else "Mute")
+            portraitActor.setTtsAudioPriority(TtsSettings.isEnabled() && !nowMuted)
+        }
+        skipVoiceButton.onClick {
+            ttsPlayer.stopAndFlush()
+        }
+        voiceControlsRow.add(muteVoiceButton)
+        voiceControlsRow.add(skipVoiceButton)
+        voiceControlsRow.add(voiceStatusLabel).padLeft(4f)
+        voiceControlsRow.isVisible = TtsSettings.isEnabled()
+        voiceControlsCell = headerTextCol.add(voiceControlsRow).left()
+        headerTextCol.row()
+
         portraitCell = headerRow.add(portraitActor).padRight(10f)
         headerRow.add(headerTextCol).left()
         add(headerRow).colspan(2).padBottom(4f).row()
@@ -136,6 +180,7 @@ internal class ChatTable(
 
         bottomRow.add("Back".toTextButton().apply {
             onClick {
+                ttsPlayer.onDiplomacyClosed()
                 PlatformLlm.applyChatOrientation(inChat = false)
                 diplomacyScreen.updateRightSide(aiCiv)
             }
@@ -169,7 +214,9 @@ internal class ChatTable(
         applyVisibleArea(lastVisibleArea)
 
         val (initialProfile, initialFacts) = negotiation.chatContext(aiCiv, humanCiv)
-        portraitActor.setMood(LeaderMoodResolver.resolve(initialProfile.relationship, initialProfile.atWar))
+        currentMood = LeaderMoodResolver.resolve(initialProfile.relationship, initialProfile.atWar)
+        portraitActor.setMood(currentMood)
+        portraitActor.setTtsAudioPriority(TtsSettings.isEnabled() && !ttsPlayer.isMuted)
         val staticSystemPrompt = ChatPromptBuilder.systemPrompt(
             initialProfile, initialFacts,
             maxReplyTokens = LlmSettings.replyLengthPreset().chatTokens
@@ -211,6 +258,7 @@ internal class ChatTable(
         super.setStage(newStage)
         if (newStage == null) {
             events.stopReceiving()
+            ttsPlayer.stopAndFlush()
         }
     }
 
@@ -277,13 +325,17 @@ internal class ChatTable(
         modelLabel.isVisible = !keyboardOpen
         treatyStatusLabel.isVisible = !keyboardOpen
         portraitActor.isVisible = !keyboardOpen
+        val showVoiceControls = !keyboardOpen && TtsSettings.isEnabled()
+        voiceControlsRow.isVisible = showVoiceControls
         if (keyboardOpen) {
             modelLabelCell.height(0f).padBottom(0f)
             treatyStatusCell.height(0f).padBottom(0f)
+            voiceControlsCell.height(0f)
             portraitCell.size(0f).padRight(0f)
         } else {
             modelLabelCell.height(Value.prefHeight).padBottom(2f)
             treatyStatusCell.height(Value.prefHeight).padBottom(2f)
+            if (showVoiceControls) voiceControlsCell.height(Value.prefHeight) else voiceControlsCell.height(0f)
             portraitCell.size(portraitActor.prefWidth, portraitActor.prefHeight).padRight(10f)
         }
 
@@ -333,6 +385,8 @@ internal class ChatTable(
         pendingClassicTrade = null
         activePonderingPrefix = null
         latestTurnNotices.clear()
+        ttsPlayer.beginNewTurn()
+        portraitActor.setTtsAudioPriority(TtsSettings.isEnabled() && !ttsPlayer.isMuted)
         session.say(text)
         negotiation.saveChatData()
 
@@ -342,6 +396,7 @@ internal class ChatTable(
             val instantText = negotiation.buildInstantHybridReply(aiCiv, prepared, matchedChip.id, matchedChip.targetCivName)
             session.addLeaderInitiative(instantText)
             portraitActor.onFullUtterance(instantText)
+            ttsPlayer.onFinalReplyText(instantText, voiceProfile, currentMood, DiplomacyVoiceEvent.None)
             applyTurnPostState(prepared, reply = ChatSession.Reply.Said(instantText))
             return
         }
@@ -404,8 +459,10 @@ internal class ChatTable(
                                 if (waitingForReply && activeTurnSeq.get() == turnSeq) {
                                     if (partial == "…") {
                                         portraitActor.stopSpeaking()
+                                        ttsPlayer.stopAndFlush()
                                     } else {
                                         portraitActor.onTokenChunk(partial.takeLast(14))
+                                        ttsPlayer.onStreamedPartialText(partial, voiceProfile, currentMood)
                                     }
                                     val prefix = activePonderingPrefix
                                     val combined = if (prefix != null) "$leaderName: $prefix\n$partial" else "$leaderName: $partial"
@@ -440,16 +497,25 @@ internal class ChatTable(
             prepared.intelReport?.uiNotice?.let { latestTurnNotices += it to Color.GOLD }
         }
         val saidReply = reply as? ChatSession.Reply.Said
+        var voiceEvent = DiplomacyVoiceEvent.None
         if (prepared != null) {
-            portraitActor.setMood(
-                LeaderMoodResolver.resolve(
-                    relationship = prepared.profile.relationship,
-                    atWar = prepared.profile.atWar,
-                    recentPersuasionBackfired = prepared.persuasion?.backfired == true,
-                    recentTrackedBluff = saidReply?.trackedVerbalBluff == true,
-                    recentBetrayalOrWalkout = prepared.tone.walkedOut || prepared.denouncedNow
-                )
+            currentMood = LeaderMoodResolver.resolve(
+                relationship = prepared.profile.relationship,
+                atWar = prepared.profile.atWar,
+                recentPersuasionBackfired = prepared.persuasion?.backfired == true,
+                recentTrackedBluff = saidReply?.trackedVerbalBluff == true,
+                recentBetrayalOrWalkout = prepared.tone.walkedOut || prepared.denouncedNow
             )
+            portraitActor.setMood(currentMood)
+            voiceEvent = when {
+                prepared.tone.walkedOut || prepared.denouncedNow -> DiplomacyVoiceEvent.BetrayedOrWar
+                prepared.persuasion?.backfired == true -> DiplomacyVoiceEvent.PersuasionFailed
+                prepared.allowsAgreement -> DiplomacyVoiceEvent.DealAccepted
+                else -> DiplomacyVoiceEvent.None
+            }
+        }
+        if (saidReply != null) {
+            ttsPlayer.onFinalReplyText(saidReply.text, voiceProfile, currentMood, voiceEvent)
         }
         if (saidReply?.trackedVerbalBluff == true) {
             ChatStore.recordVerbalBluff(pairKey, saidReply.text.take(120))
