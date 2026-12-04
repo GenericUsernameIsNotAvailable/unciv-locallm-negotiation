@@ -427,6 +427,11 @@ internal class LeaderPortraitActor(
     override fun getPrefWidth(): Float = totalSize
     override fun getPrefHeight(): Float = totalSize
 
+    override fun setStage(newStage: com.badlogic.gdx.scenes.scene2d.Stage?) {
+        if (stage === newStage) return
+        super.setStage(newStage)
+    }
+
     fun setMood(newMood: LeaderMoodState) {
         mood = newMood
         if (hasFacePortrait) {

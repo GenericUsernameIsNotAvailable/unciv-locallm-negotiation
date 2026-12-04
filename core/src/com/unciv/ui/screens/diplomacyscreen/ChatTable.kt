@@ -254,12 +254,20 @@ internal class ChatTable(
             ?: DEFAULT_CHAT_WIDTH
     }
 
+    private var lastDisposedStageNull = false
+
     override fun setStage(newStage: Stage?) {
+        if (stage === newStage) return
         super.setStage(newStage)
         if (newStage == null) {
-            events.stopReceiving()
-            ttsPlayer.stopAndFlush()
-            portraitActor.dispose()
+            if (!lastDisposedStageNull) {
+                lastDisposedStageNull = true
+                events.stopReceiving()
+                ttsPlayer.stopAndFlush()
+                portraitActor.dispose()
+            }
+        } else {
+            lastDisposedStageNull = false
         }
     }
 
