@@ -427,9 +427,16 @@ internal class LeaderPortraitActor(
     override fun getPrefWidth(): Float = totalSize
     override fun getPrefHeight(): Float = totalSize
 
+    private var inSetStage = false
+
     override fun setStage(newStage: com.badlogic.gdx.scenes.scene2d.Stage?) {
-        if (stage === newStage) return
-        super.setStage(newStage)
+        if (inSetStage || stage === newStage) return
+        inSetStage = true
+        try {
+            super.setStage(newStage)
+        } finally {
+            inSetStage = false
+        }
     }
 
     fun setMood(newMood: LeaderMoodState) {
@@ -441,7 +448,11 @@ internal class LeaderPortraitActor(
         }
     }
 
+    private var disposed = false
+
     fun dispose() {
+        if (disposed) return
+        disposed = true
         ownedTextures.forEach { runCatching { it.dispose() } }
         ownedTextures.clear()
     }

@@ -255,19 +255,25 @@ internal class ChatTable(
     }
 
     private var lastDisposedStageNull = false
+    private var inSetStage = false
 
     override fun setStage(newStage: Stage?) {
-        if (stage === newStage) return
-        super.setStage(newStage)
-        if (newStage == null) {
-            if (!lastDisposedStageNull) {
-                lastDisposedStageNull = true
-                events.stopReceiving()
-                ttsPlayer.stopAndFlush()
-                portraitActor.dispose()
+        if (inSetStage || stage === newStage) return
+        inSetStage = true
+        try {
+            super.setStage(newStage)
+            if (newStage == null) {
+                if (!lastDisposedStageNull) {
+                    lastDisposedStageNull = true
+                    events.stopReceiving()
+                    ttsPlayer.stopAndFlush()
+                    portraitActor.dispose()
+                }
+            } else {
+                lastDisposedStageNull = false
             }
-        } else {
-            lastDisposedStageNull = false
+        } finally {
+            inSetStage = false
         }
     }
 
