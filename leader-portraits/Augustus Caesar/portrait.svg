@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#4a3829"/>
+      <stop offset="100%" stop-color="#1c130d"/>
+    </radialGradient>
+    <linearGradient id="skinGrad" x1="25%" y1="15%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#dfb08c"/>
+      <stop offset="100%" stop-color="#ba8360"/>
+    </linearGradient>
+    <linearGradient id="outfitGrad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#ebe4d6"/>
+      <stop offset="100%" stop-color="#c8beaa"/>
+    </linearGradient>
+  </defs>
+
+  <g inkscape:groupmode="layer" inkscape:label="1_Background">
+    <rect width="512" height="512" fill="url(#bgGrad)"/>
+    <circle cx="256" cy="218" r="158" fill="#ffffff" fill-opacity="0.06"/>
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="2_Back_Hair_and_Veil">
+    
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="3_Shoulders_and_Outfit">
+    
+    <path d="M 68 512 C 74 415, 118 368, 198 352 L 314 352 C 394 368, 438 415, 444 512 Z"
+          fill="url(#outfitGrad)" stroke="#1a120e" stroke-width="4"/>
+        <path d="M 176 355 Q 256 418 336 355 L 356 374 Q 256 446 156 374 Z" fill="#6e1d52" stroke="#d8aa3c" stroke-width="3"/>
+        <path d="M 332 356 L 388 380 L 298 512 L 238 512 Z" fill="#6e1d52" stroke="#d8aa3c" stroke-width="3"/>
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="4_Neck_and_Head">
+    <path d="M 218 308 L 294 308 L 302 368 Q 256 386 210 368 Z"
+          fill="#ba8360" stroke="#1a120e" stroke-width="3.5"/>
+    <ellipse cx="176" cy="236" rx="14" ry="26" fill="#ba8360" stroke="#1a120e" stroke-width="3"/>
+    <ellipse cx="336" cy="236" rx="14" ry="26" fill="#ba8360" stroke="#1a120e" stroke-width="3"/>
+    <path d="M 180 218 C 180 144, 332 144, 332 218 C 332 288, 294 334, 256 334 C 218 334, 180 288, 180 218 Z"
+          fill="url(#skinGrad)" stroke="#1a120e" stroke-width="4"/>
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="5_Facial_Features">
+    <!-- Eyes -->
+    <ellipse cx="222" cy="224" rx="18" ry="10" fill="#f7f4ee" stroke="#1a120e" stroke-width="2.5"/>
+    <ellipse cx="290" cy="224" rx="18" ry="10" fill="#f7f4ee" stroke="#1a120e" stroke-width="2.5"/>
+    <circle cx="223" cy="224" r="8" fill="#4a3728"/>
+    <circle cx="291" cy="224" r="8" fill="#4a3728"/>
+    <circle cx="223" cy="224" r="4" fill="#121010"/>
+    <circle cx="291" cy="224" r="4" fill="#121010"/>
+    <circle cx="226" cy="221" r="2.2" fill="#ffffff"/>
+    <circle cx="294" cy="221" r="2.2" fill="#ffffff"/>
+
+    <!-- Eyebrows -->
+    <path d="M 200 204 Q 222 194 242 206"
+          fill="none" stroke="#473325" stroke-width="6.5" stroke-linecap="round"/>
+    <path d="M 270 206 Q 290 194 312 204"
+          fill="none" stroke="#473325" stroke-width="6.5" stroke-linecap="round"/>
+
+    <!-- Nose -->
+    <path d="M 256 218 L 252 254 Q 256 260 264 254"
+          fill="none" stroke="#6e4430" stroke-width="3.2" stroke-linecap="round"/>
+
+    <!-- Mouth (gently closed for LeaderPortraitActor lip-sync overlay) -->
+    <path d="M 232 284 Q 256 278 280 284 Q 256 293 232 284 Z"
+          fill="#b86b58" stroke="#5c2c24" stroke-width="2"/>
+    <path d="M 231 284 Q 256 286 281 284" fill="none" stroke="#47201a" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="6_Hair_Beard_and_Headgear">
+    
+        <path d="M 176 196 C 176 132, 336 132, 336 196 C 318 166, 194 166, 176 196 Z"
+              fill="#473325" stroke="#1a120e" stroke-width="3"/>
+        <ellipse cx="198" cy="134" rx="18" ry="8" transform="rotate(-35 198 134)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/><ellipse cx="224" cy="122" rx="18" ry="8" transform="rotate(-18 224 122)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/><ellipse cx="288" cy="122" rx="18" ry="8" transform="rotate(18 288 122)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/><ellipse cx="314" cy="134" rx="18" ry="8" transform="rotate(35 314 134)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/><ellipse cx="180" cy="156" rx="18" ry="8" transform="rotate(-52 180 156)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/><ellipse cx="332" cy="156" rx="18" ry="8" transform="rotate(52 332 156)" fill="#d8aa3c" stroke="#593f10" stroke-width="2"/>
+  </g>
+
+  <g inkscape:groupmode="layer" inkscape:label="7_Portrait_Frame">
+    <rect x="6" y="6" width="500" height="500" rx="12"
+          fill="none" stroke="#d4a64a" stroke-width="6" stroke-opacity="0.72"/>
+  </g>
+</svg>

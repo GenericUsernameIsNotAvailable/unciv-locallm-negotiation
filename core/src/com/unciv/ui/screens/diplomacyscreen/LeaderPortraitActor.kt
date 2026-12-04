@@ -409,17 +409,17 @@ internal class LeaderPortraitActor(
 
         if (hasFacePortrait) {
             fallbackEmblem = null
-            baseLayer?.apply { setSize(activePortraitSize, activePortraitSize); addActor(this) }
-            eyesOpenLayer?.apply { setSize(activePortraitSize, activePortraitSize); addActor(this) }
-            eyesBlinkLayer?.apply { setSize(activePortraitSize, activePortraitSize); isVisible = false; addActor(this) }
-            mouthLayers.values.forEach { it.setSize(activePortraitSize, activePortraitSize); it.isVisible = false; addActor(it) }
-            moodLayers.values.forEach { it.setSize(activePortraitSize, activePortraitSize); it.isVisible = false; addActor(it) }
+            baseLayer?.let { it.setSize(activePortraitSize, activePortraitSize); this@LeaderPortraitActor.addActor(it) }
+            eyesOpenLayer?.let { it.setSize(activePortraitSize, activePortraitSize); this@LeaderPortraitActor.addActor(it) }
+            eyesBlinkLayer?.let { it.setSize(activePortraitSize, activePortraitSize); it.isVisible = false; this@LeaderPortraitActor.addActor(it) }
+            mouthLayers.values.forEach { it.setSize(activePortraitSize, activePortraitSize); it.isVisible = false; this@LeaderPortraitActor.addActor(it) }
+            moodLayers.values.forEach { it.setSize(activePortraitSize, activePortraitSize); it.isVisible = false; this@LeaderPortraitActor.addActor(it) }
             positionLayeredActors(0f)
         } else {
-            fallbackEmblem = ImageGetter.getNationPortrait(civ.nation, activePortraitSize).apply {
-                setPosition(ringPadding, ringPadding)
-                addActor(this)
-            }
+            val emblem = ImageGetter.getNationPortrait(civ.nation, activePortraitSize)
+            emblem.setPosition(ringPadding, ringPadding)
+            this@LeaderPortraitActor.addActor(emblem)
+            fallbackEmblem = emblem
         }
         setSize(totalSize, totalSize)
     }
