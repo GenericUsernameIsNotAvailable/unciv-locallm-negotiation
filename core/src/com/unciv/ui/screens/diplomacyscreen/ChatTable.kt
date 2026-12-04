@@ -65,9 +65,15 @@ internal class ChatTable(
         setFadeScrollBars(false)
         setScrollingDisabled(true, false)
     }
+    private val portraitActor = LeaderPortraitActor(
+        civ = aiCiv,
+        portraitSize = LeaderPortraitActor.DEFAULT_PORTRAIT_SIZE,
+        animationsEnabled = { LlmSettings.animatedPortraitsEnabled() }
+    )
+    private val headerRow = Table()
     private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14)
     private val treatyStatusLabel = "".toLabel(fontColor = Color.GOLD, fontSize = 13)
-    private val titleLabel: Label = "Talking with [$leaderName]".toLabel(fontSize = 24)
+    private val titleLabel: Label = "Talking with [$leaderName]".toLabel(fontSize = 22)
     private val dealCardWrapper = Table()
     private val quickPromptsTable = Table().apply { defaults().pad(2f, 3f, 2f, 3f) }
     private val quickPromptsScroll = ScrollPane(quickPromptsTable, BaseScreen.skin).apply {
@@ -78,6 +84,7 @@ internal class ChatTable(
     private val sendButton = "Send".toTextButton()
     private val bottomRow = Table().apply { defaults().pad(5f) }
 
+    private val portraitCell: Cell<LeaderPortraitActor>
     private val modelLabelCell: Cell<Label>
     private val treatyStatusCell: Cell<Label>
     private val scrollPaneCell: Cell<ScrollPane>
@@ -105,12 +112,17 @@ internal class ChatTable(
     init {
         top()
         pad(DEFAULT_PAD)
-        add(titleLabel).colspan(2).row()
-        modelLabelCell = add(modelLabel).colspan(2).padBottom(2f)
-        row()
+        val headerTextCol = Table().apply { defaults().left() }
+        headerTextCol.add(titleLabel).left().row()
+        modelLabelCell = headerTextCol.add(modelLabel).left().padBottom(2f)
+        headerTextCol.row()
         treatyStatusLabel.setText(negotiation.activeTreatySummary(aiCiv, humanCiv))
-        treatyStatusCell = add(treatyStatusLabel).colspan(2).padBottom(4f)
-        row()
+        treatyStatusCell = headerTextCol.add(treatyStatusLabel).left().padBottom(2f)
+        headerTextCol.row()
+
+        portraitCell = headerRow.add(portraitActor).padRight(10f)
+        headerRow.add(headerTextCol).left()
+        add(headerRow).colspan(2).padBottom(4f).row()
         addSeparator()
         scrollPaneCell = add(scrollPane).colspan(2).width(chatWidth).minHeight(MIN_SCROLL_HEIGHT).expandY().fillY().padTop(5f)
         row()
@@ -157,7 +169,11 @@ internal class ChatTable(
         applyVisibleArea(lastVisibleArea)
 
         val (initialProfile, initialFacts) = negotiation.chatContext(aiCiv, humanCiv)
-        val staticSystemPrompt = ChatPromptBuilder.systemPrompt(initialProfile, initialFacts)
+        portraitActor.setMood(LeaderMoodResolver.resolve(initialProfile.relationship, initialProfile.atWar))
+        val staticSystemPrompt = ChatPromptBuilder.systemPrompt(
+            initialProfile, initialFacts,
+            maxReplyTokens = LlmSettings.replyLengthPreset().chatTokens
+        )
 
         Concurrency.run("Warmup local LLM") {
             if (LlmSettings.isUsingOnDevice() && LlmSettings.modelManager.downloadedModels().isEmpty()) {
@@ -260,12 +276,15 @@ internal class ChatTable(
 
         modelLabel.isVisible = !keyboardOpen
         treatyStatusLabel.isVisible = !keyboardOpen
+        portraitActor.isVisible = !keyboardOpen
         if (keyboardOpen) {
             modelLabelCell.height(0f).padBottom(0f)
             treatyStatusCell.height(0f).padBottom(0f)
+            portraitCell.size(0f).padRight(0f)
         } else {
             modelLabelCell.height(Value.prefHeight).padBottom(2f)
-            treatyStatusCell.height(Value.prefHeight).padBottom(4f)
+            treatyStatusCell.height(Value.prefHeight).padBottom(2f)
+            portraitCell.size(portraitActor.prefWidth, portraitActor.prefHeight).padRight(10f)
         }
 
         quickPromptsScroll.isVisible = !keyboardOpen
@@ -322,6 +341,7 @@ internal class ChatTable(
             val prepared = negotiation.prepareChatTurn(aiCiv, humanCiv, text, semanticHint = null)
             val instantText = negotiation.buildInstantHybridReply(aiCiv, prepared, matchedChip.id, matchedChip.targetCivName)
             session.addLeaderInitiative(instantText)
+            portraitActor.onFullUtterance(instantText)
             applyTurnPostState(prepared, reply = ChatSession.Reply.Said(instantText))
             return
         }
@@ -382,6 +402,11 @@ internal class ChatTable(
                             lastStreamUiUpdateMs = now
                             launchOnGLThread {
                                 if (waitingForReply && activeTurnSeq.get() == turnSeq) {
+                                    if (partial == "…") {
+                                        portraitActor.stopSpeaking()
+                                    } else {
+                                        portraitActor.onTokenChunk(partial.takeLast(14))
+                                    }
                                     val prefix = activePonderingPrefix
                                     val combined = if (prefix != null) "$leaderName: $prefix\n$partial" else "$leaderName: $partial"
                                     streamingLineLabel?.setText(combined)
@@ -415,6 +440,17 @@ internal class ChatTable(
             prepared.intelReport?.uiNotice?.let { latestTurnNotices += it to Color.GOLD }
         }
         val saidReply = reply as? ChatSession.Reply.Said
+        if (prepared != null) {
+            portraitActor.setMood(
+                LeaderMoodResolver.resolve(
+                    relationship = prepared.profile.relationship,
+                    atWar = prepared.profile.atWar,
+                    recentPersuasionBackfired = prepared.persuasion?.backfired == true,
+                    recentTrackedBluff = saidReply?.trackedVerbalBluff == true,
+                    recentBetrayalOrWalkout = prepared.tone.walkedOut || prepared.denouncedNow
+                )
+            )
+        }
         if (saidReply?.trackedVerbalBluff == true) {
             ChatStore.recordVerbalBluff(pairKey, saidReply.text.take(120))
             latestTurnNotices += "[Unbound Verbal Promise Tracked: $leaderName agreed verbally without signing a formal treaty - they may be bluffing! Ask for a formal deal or call out their deceit later.]" to Color.ORANGE

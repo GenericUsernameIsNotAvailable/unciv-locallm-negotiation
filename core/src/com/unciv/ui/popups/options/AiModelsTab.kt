@@ -4,6 +4,7 @@ import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.negotiation.LlmSettings
+import com.unciv.logic.negotiation.ReplyLengthPreset
 import com.unciv.ui.components.extensions.addSeparator
 import com.unciv.ui.components.extensions.disable
 import com.unciv.ui.components.extensions.enable
@@ -25,6 +26,7 @@ internal class AiModelsTab(
     private val customUrlField = UncivTextField("https://huggingface.co/.../resolve/main/model.gguf")
     private val customStatusLabel = "".toLabel(Color.LIGHT_GRAY, 13)
     private var showLegacyModels = false
+    private var showTuningSection = true
 
     override fun lateInitialize() {
         rebuildContent()
@@ -73,6 +75,8 @@ internal class AiModelsTab(
                 }
             }
         }
+
+        addTuningSection()
 
         addHeader("Add Custom GGUF Model (Bring Your Own)")
         val customNote = "Paste a direct Hugging Face .gguf link (e.g. bartowski, ggml-org, unsloth, LiquidAI) or drop any .gguf into the Storage folder above. Chat templates are auto-detected."
@@ -222,6 +226,176 @@ internal class AiModelsTab(
             actionsRow.add(deleteBtn).left()
         }
         card.add(actionsRow).colspan(2).left().padTop(4f).row()
+
+        add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
+        addSeparator()
+    }
+
+    private fun addTuningSection() {
+        addHeader("Performance & Reply Tuning")
+        val toggleLabel = if (showTuningSection) "Hide Tuning Controls" else "Show Tuning Controls (Speed, Length, RAM & Portraits)"
+        val toggleBtn = toggleLabel.toTextButton().apply {
+            onClick {
+                showTuningSection = !showTuningSection
+                rebuildContent()
+            }
+        }
+        add(toggleBtn).colspan(2).left().padBottom(6f).row()
+        if (!showTuningSection) {
+            addSeparator()
+            return
+        }
+
+        val card = Table(BaseScreen.skin).apply {
+            pad(8f)
+            defaults().left().pad(3f)
+        }
+
+        // 1. Max Reply Length (Tokens)
+        val currentLen = LlmSettings.replyLengthPreset()
+        card.add("Max Reply Length (Tokens)   [Default: Balanced (115)]".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val lenRow = Table().apply { defaults().padRight(6f) }
+        for (preset in ReplyLengthPreset.entries) {
+            val isSelected = preset == currentLen
+            val label = if (isSelected) "* ${preset.displayLabel}" else preset.displayLabel
+            val btn = label.toTextButton().apply {
+                if (isSelected) disable()
+                onClick {
+                    LlmSettings.setReplyLengthPreset(preset)
+                    rebuildContent()
+                }
+            }
+            lenRow.add(btn)
+        }
+        card.add(lenRow).colspan(2).left().row()
+        card.add(
+            "Shorter replies finish faster on older devices; longer replies allow richer 2-3 sentence dialogue."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // 2. Creativity (Temperature)
+        val currentTemp = LlmSettings.temperature()
+        val tempStr = String.format(Locale.ROOT, "%.2f", currentTemp)
+        card.add("Creativity (Temperature): $tempStr   [Default: 0.70]".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val tempRow = Table().apply { defaults().padRight(6f) }
+        tempRow.add("-0.05".toTextButton().apply {
+            if (currentTemp <= 0.201f) disable()
+            onClick {
+                LlmSettings.setTemperature(currentTemp - 0.05f)
+                rebuildContent()
+            }
+        })
+        tempRow.add("0.70 (Default)".toTextButton().apply {
+            if (kotlin.math.abs(currentTemp - LlmSettings.DEFAULT_TEMPERATURE) < 0.01f) disable()
+            onClick {
+                LlmSettings.setTemperature(LlmSettings.DEFAULT_TEMPERATURE)
+                rebuildContent()
+            }
+        })
+        tempRow.add("+0.05".toTextButton().apply {
+            if (currentTemp >= 0.999f) disable()
+            onClick {
+                LlmSettings.setTemperature(currentTemp + 0.05f)
+                rebuildContent()
+            }
+        })
+        card.add(tempRow).colspan(2).left().row()
+        card.add(
+            "Lower = direct and consistent; higher = more dramatic, varied wording (above 0.90 may drift off-character)."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // 3. Context Window (n_ctx)
+        val currentCtx = LlmSettings.contextWindow()
+        card.add("Context Window (n_ctx)   [Default: 2048]".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val ctxRow = Table().apply { defaults().padRight(6f) }
+        for (ctxOpt in LlmSettings.ALLOWED_CONTEXT_WINDOWS) {
+            val isSelected = ctxOpt == currentCtx
+            val btn = (if (isSelected) "* $ctxOpt" else "$ctxOpt").toTextButton().apply {
+                if (isSelected) disable()
+                onClick {
+                    LlmSettings.setContextWindow(ctxOpt)
+                    rebuildContent()
+                }
+            }
+            ctxRow.add(btn)
+        }
+        card.add(ctxRow).colspan(2).left().row()
+        card.add(
+            "Smaller uses less RAM and speeds up prompt processing on 4 GB phones; larger remembers more turns. (Reloads model)"
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // 4. CPU Threads (Decode)
+        val currentThreads = LlmSettings.decodeThreads()
+        card.add("CPU Threads (Decode)   [Default: Auto]".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val threadRow = Table().apply { defaults().padRight(6f) }
+        for (tOpt in LlmSettings.ALLOWED_DECODE_THREADS) {
+            val isSelected = tOpt == currentThreads
+            val text = if (tOpt == 0) "Auto" else "$tOpt"
+            val btn = (if (isSelected) "* $text" else text).toTextButton().apply {
+                if (isSelected) disable()
+                onClick {
+                    LlmSettings.setDecodeThreads(tOpt)
+                    rebuildContent()
+                }
+            }
+            threadRow.add(btn)
+        }
+        card.add(threadRow).colspan(2).left().row()
+        card.add(
+            "Auto uses performance cores only. Lowering by 1-2 threads reduces heat and battery drain. (Reloads model)"
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // 5. Idle Unload Delay
+        val currentIdle = LlmSettings.idleUnloadDelaySeconds()
+        card.add("Idle Unload Delay   [Default: 15s]".toLabel(Color.GOLD, 14)).colspan(2).left().row()
+        val idleRow = Table().apply { defaults().padRight(6f) }
+        for (idleOpt in LlmSettings.ALLOWED_IDLE_UNLOAD_SECONDS) {
+            val isSelected = idleOpt == currentIdle
+            val text = when (idleOpt) {
+                0 -> "Immediate (0s)"
+                -1 -> "Keep Loaded"
+                else -> "${idleOpt}s"
+            }
+            val btn = (if (isSelected) "* $text" else text).toTextButton().apply {
+                if (isSelected) disable()
+                onClick {
+                    LlmSettings.setIdleUnloadDelaySeconds(idleOpt)
+                    rebuildContent()
+                }
+            }
+            idleRow.add(btn)
+        }
+        card.add(idleRow).colspan(2).left().row()
+        card.add(
+            "Shorter frees RAM right after leaving Diplomacy; longer avoids reload delays if you reopen chat often."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        // 6. Animated Leader Portraits toggle
+        val animOn = LlmSettings.animatedPortraitsEnabled()
+        val animBtn = (if (animOn) "Animated Leader Portraits: ON" else "Animated Leader Portraits: OFF").toTextButton().apply {
+            onClick {
+                LlmSettings.setAnimatedPortraitsEnabled(!animOn)
+                rebuildContent()
+            }
+        }
+        card.add(animBtn).colspan(2).left().padTop(2f).row()
+        card.add(
+            "Shows a lightweight 60 FPS speech-reactive leader portrait in Diplomacy chat. Disable on very old devices if desired."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(8f).row()
+
+        // Reset button
+        val resetBtn = "Reset to Recommended Defaults".toTextButton().apply {
+            onClick {
+                LlmSettings.resetTuningToDefaults()
+                rebuildContent()
+            }
+        }
+        card.add(resetBtn).colspan(2).left().padTop(2f).row()
 
         add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
         addSeparator()

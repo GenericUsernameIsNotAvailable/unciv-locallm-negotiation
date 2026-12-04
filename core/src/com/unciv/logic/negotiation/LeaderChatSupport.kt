@@ -338,6 +338,22 @@ internal object LeaderProfiles {
  * switches seamlessly between On-Device execution and OpenAI-compatible HTTP server execution (Ollama).
  */
 /** Controls screen orientation behaviour while inside the leader chat screen on mobile devices. */
+/** Preset token budgets for leader replies (chat banter vs formal deal responses). */
+enum class ReplyLengthPreset(
+    val chatTokens: Int,
+    val dealTokens: Int,
+    val displayLabel: String
+) {
+    Brief(75, 110, "Brief (75)"),
+    Balanced(115, 155, "Balanced (115)"),
+    Detailed(180, 220, "Detailed (180)");
+
+    companion object {
+        fun fromNameOrDefault(raw: String?): ReplyLengthPreset =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: Balanced
+    }
+}
+
 enum class ChatOrientationMode(val displayLabel: String) {
     Auto("Rotate: Auto"),
     Portrait("Rotate: Portrait"),
@@ -392,6 +408,22 @@ object LlmSettings {
     private const val SETTINGS_FILE_NAME = "llm-settings.properties"
     private const val KEY_SELECTED_MODEL = "selectedModel"
     private const val KEY_CHAT_ORIENTATION = "chatOrientationMode"
+    private const val KEY_REPLY_LENGTH = "replyLengthPreset"
+    private const val KEY_TEMPERATURE = "temperature"
+    private const val KEY_CONTEXT_WINDOW = "contextWindow"
+    private const val KEY_DECODE_THREADS = "decodeThreads"
+    private const val KEY_IDLE_UNLOAD_SEC = "idleUnloadDelaySeconds"
+    private const val KEY_ANIMATED_PORTRAITS = "animatedPortraits"
+
+    const val DEFAULT_TEMPERATURE = 0.70f
+    const val DEFAULT_CONTEXT_WINDOW = 2048
+    const val DEFAULT_DECODE_THREADS = 0
+    const val DEFAULT_IDLE_UNLOAD_SEC = 15
+    const val DEFAULT_ANIMATED_PORTRAITS = true
+
+    val ALLOWED_CONTEXT_WINDOWS = listOf(1024, 2048, 4096)
+    val ALLOWED_DECODE_THREADS = listOf(0, 2, 4, 6, 8)
+    val ALLOWED_IDLE_UNLOAD_SECONDS = listOf(0, 15, 60, -1)
 
     private val settingsLock = Any()
     private val autoDownloadLock = Any()
@@ -406,6 +438,13 @@ object LlmSettings {
 
     /** Default mobile chat orientation mode (Auto = turn phone upright for portrait, landscape on exit). */
     @Volatile var orientationOverride: ChatOrientationMode? = null
+
+    @Volatile var replyLengthOverride: ReplyLengthPreset? = null
+    @Volatile var temperatureOverride: Float? = null
+    @Volatile var contextWindowOverride: Int? = null
+    @Volatile var decodeThreadsOverride: Int? = null
+    @Volatile var idleUnloadSecondsOverride: Int? = null
+    @Volatile var animatedPortraitsOverride: Boolean? = null
 
     /** Set from the console or the in-game Model popup so mobile/iPad devices can point to a PC on Wi-Fi. */
     @Volatile var urlOverride: String? = null
@@ -428,7 +467,9 @@ object LlmSettings {
         bridgeProvider = { PlatformLlm.nativeBridge },
         modelManager = modelManager,
         selectedSpec = { defaultModelSpec() },
-        fallbackSpecProvider = { fallbackModelSpec() }
+        fallbackSpecProvider = { fallbackModelSpec() },
+        contextSizeProvider = { contextWindow() },
+        decodeThreadsProvider = { decodeThreads() }
     )
 
     private fun ensurePersistedSettingsLoaded() {
@@ -438,7 +479,6 @@ object LlmSettings {
         synchronized(settingsLock) {
             if (loadedSettingsDir == dirKey) return
             loadedSettingsDir = dirKey
-            if (modelOverride != null && orientationOverride != null) return
             val file = File(dir, SETTINGS_FILE_NAME)
             if (!file.isFile) return
             try {
@@ -452,6 +492,36 @@ object LlmSettings {
                 if (!savedOrient.isNullOrEmpty() && orientationOverride == null) {
                     ChatOrientationMode.entries.firstOrNull { it.name.equals(savedOrient, ignoreCase = true) }?.let {
                         orientationOverride = it
+                    }
+                }
+                if (replyLengthOverride == null) {
+                    props.getProperty(KEY_REPLY_LENGTH)?.let {
+                        replyLengthOverride = ReplyLengthPreset.fromNameOrDefault(it)
+                    }
+                }
+                if (temperatureOverride == null) {
+                    props.getProperty(KEY_TEMPERATURE)?.toFloatOrNull()?.let {
+                        temperatureOverride = clampTemperature(it)
+                    }
+                }
+                if (contextWindowOverride == null) {
+                    props.getProperty(KEY_CONTEXT_WINDOW)?.toIntOrNull()?.let {
+                        contextWindowOverride = clampContextWindow(it)
+                    }
+                }
+                if (decodeThreadsOverride == null) {
+                    props.getProperty(KEY_DECODE_THREADS)?.toIntOrNull()?.let {
+                        decodeThreadsOverride = clampDecodeThreads(it)
+                    }
+                }
+                if (idleUnloadSecondsOverride == null) {
+                    props.getProperty(KEY_IDLE_UNLOAD_SEC)?.toIntOrNull()?.let {
+                        idleUnloadSecondsOverride = clampIdleUnloadSeconds(it)
+                    }
+                }
+                if (animatedPortraitsOverride == null) {
+                    props.getProperty(KEY_ANIMATED_PORTRAITS)?.trim()?.lowercase()?.let {
+                        if (it == "true" || it == "false") animatedPortraitsOverride = (it == "true")
                     }
                 }
             } catch (_: Throwable) {
@@ -505,6 +575,157 @@ object LlmSettings {
             loadedSettingsDir = dir.absolutePath
         } catch (_: Throwable) {
         }
+    }
+
+    private fun persistProperty(key: String, value: String) {
+        try {
+            val dir = PlatformLlm.resolveModelsDirectory()
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, SETTINGS_FILE_NAME)
+            val props = java.util.Properties()
+            if (file.isFile) {
+                try { file.inputStream().use { props.load(it) } } catch (_: Throwable) {}
+            }
+            props.setProperty(key, value)
+            file.outputStream().use { props.store(it, "Unciv-LLM persistent model preferences") }
+            loadedSettingsDir = dir.absolutePath
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unloadModelInBackground() {
+        Thread({
+            try { onDeviceBackend.unload() } catch (_: Throwable) {}
+        }, "Unciv-LLM-Config-Reload").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun clampTemperature(value: Float): Float {
+        val clamped = value.coerceIn(0.20f, 1.00f)
+        return (kotlin.math.round(clamped * 20f) / 20f)
+    }
+
+    fun clampContextWindow(value: Int): Int =
+        ALLOWED_CONTEXT_WINDOWS.minByOrNull { abs(it - value) } ?: DEFAULT_CONTEXT_WINDOW
+
+    fun clampDecodeThreads(value: Int): Int =
+        if (value <= 0) 0 else ALLOWED_DECODE_THREADS.filter { it > 0 }.minByOrNull { abs(it - value) } ?: DEFAULT_DECODE_THREADS
+
+    fun clampIdleUnloadSeconds(value: Int): Int = when {
+        value < 0 -> -1
+        value == 0 -> 0
+        else -> ALLOWED_IDLE_UNLOAD_SECONDS.filter { it > 0 }.minByOrNull { abs(it - value) } ?: DEFAULT_IDLE_UNLOAD_SEC
+    }
+
+    fun replyLengthPreset(): ReplyLengthPreset {
+        ensurePersistedSettingsLoaded()
+        return replyLengthOverride ?: ReplyLengthPreset.Balanced
+    }
+
+    fun setReplyLengthPreset(preset: ReplyLengthPreset) {
+        replyLengthOverride = preset
+        persistProperty(KEY_REPLY_LENGTH, preset.name)
+    }
+
+    fun temperature(): Float {
+        ensurePersistedSettingsLoaded()
+        return temperatureOverride ?: DEFAULT_TEMPERATURE
+    }
+
+    fun setTemperature(value: Float) {
+        val clamped = clampTemperature(value)
+        temperatureOverride = clamped
+        persistProperty(KEY_TEMPERATURE, String.format(java.util.Locale.ROOT, "%.2f", clamped))
+    }
+
+    fun contextWindow(): Int {
+        ensurePersistedSettingsLoaded()
+        return contextWindowOverride ?: DEFAULT_CONTEXT_WINDOW
+    }
+
+    fun setContextWindow(value: Int) {
+        val clamped = clampContextWindow(value)
+        val changed = contextWindow() != clamped
+        contextWindowOverride = clamped
+        persistProperty(KEY_CONTEXT_WINDOW, clamped.toString())
+        if (changed) unloadModelInBackground()
+    }
+
+    fun decodeThreads(): Int {
+        ensurePersistedSettingsLoaded()
+        return decodeThreadsOverride ?: DEFAULT_DECODE_THREADS
+    }
+
+    fun setDecodeThreads(value: Int) {
+        val clamped = clampDecodeThreads(value)
+        val changed = decodeThreads() != clamped
+        decodeThreadsOverride = clamped
+        persistProperty(KEY_DECODE_THREADS, clamped.toString())
+        if (changed) unloadModelInBackground()
+    }
+
+    fun idleUnloadDelaySeconds(): Int {
+        ensurePersistedSettingsLoaded()
+        return idleUnloadSecondsOverride ?: DEFAULT_IDLE_UNLOAD_SEC
+    }
+
+    fun setIdleUnloadDelaySeconds(seconds: Int) {
+        val clamped = clampIdleUnloadSeconds(seconds)
+        idleUnloadSecondsOverride = clamped
+        persistProperty(KEY_IDLE_UNLOAD_SEC, clamped.toString())
+    }
+
+    fun animatedPortraitsEnabled(): Boolean {
+        ensurePersistedSettingsLoaded()
+        return animatedPortraitsOverride ?: DEFAULT_ANIMATED_PORTRAITS
+    }
+
+    fun setAnimatedPortraitsEnabled(enabled: Boolean) {
+        animatedPortraitsOverride = enabled
+        persistProperty(KEY_ANIMATED_PORTRAITS, enabled.toString())
+    }
+
+    /** Restores all 5 LLM tuning parameters (and animated portraits) to their recommended defaults. */
+    fun resetTuningToDefaults() {
+        val needsReload = contextWindow() != DEFAULT_CONTEXT_WINDOW || decodeThreads() != DEFAULT_DECODE_THREADS
+        replyLengthOverride = ReplyLengthPreset.Balanced
+        temperatureOverride = DEFAULT_TEMPERATURE
+        contextWindowOverride = DEFAULT_CONTEXT_WINDOW
+        decodeThreadsOverride = DEFAULT_DECODE_THREADS
+        idleUnloadSecondsOverride = DEFAULT_IDLE_UNLOAD_SEC
+        animatedPortraitsOverride = DEFAULT_ANIMATED_PORTRAITS
+        try {
+            val dir = PlatformLlm.resolveModelsDirectory()
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, SETTINGS_FILE_NAME)
+            val props = java.util.Properties()
+            if (file.isFile) {
+                try { file.inputStream().use { props.load(it) } } catch (_: Throwable) {}
+            }
+            props.setProperty(KEY_REPLY_LENGTH, ReplyLengthPreset.Balanced.name)
+            props.setProperty(KEY_TEMPERATURE, String.format(java.util.Locale.ROOT, "%.2f", DEFAULT_TEMPERATURE))
+            props.setProperty(KEY_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW.toString())
+            props.setProperty(KEY_DECODE_THREADS, DEFAULT_DECODE_THREADS.toString())
+            props.setProperty(KEY_IDLE_UNLOAD_SEC, DEFAULT_IDLE_UNLOAD_SEC.toString())
+            props.setProperty(KEY_ANIMATED_PORTRAITS, DEFAULT_ANIMATED_PORTRAITS.toString())
+            file.outputStream().use { props.store(it, "Unciv-LLM persistent model preferences") }
+            loadedSettingsDir = dir.absolutePath
+        } catch (_: Throwable) {
+        }
+        if (needsReload) unloadModelInBackground()
+    }
+
+    /** Clears in-memory cached settings so tests can verify disk reload from llm-settings.properties. */
+    fun resetCachedSettingsForTest() {
+        loadedSettingsDir = null
+        replyLengthOverride = null
+        temperatureOverride = null
+        contextWindowOverride = null
+        decodeThreadsOverride = null
+        idleUnloadSecondsOverride = null
+        animatedPortraitsOverride = null
     }
 
     fun current(): LlmEndpoint {
@@ -618,7 +839,9 @@ object LlmSettings {
             val activeUrl = BackgroundLlmRunner.ensureRunning(
                 configuredBaseUrl = cfg.baseUrl,
                 spec = effectiveSpec,
-                modelManager = modelManager
+                modelManager = modelManager,
+                contextSize = contextWindow(),
+                decodeThreads = decodeThreads()
             )
             return OpenAiCompatibleBackend(activeUrl, effectiveSpec.ollamaTag, cfg.apiKey).generate(request)
         }
@@ -638,16 +861,24 @@ object LlmSettings {
     fun onDiplomacyClosed(immediate: Boolean = false) {
         val seq = unloadSeq.incrementAndGet()
         val cfg = current()
-        BackgroundLlmRunner.stopManagedModelAsync(cfg.baseUrl, cfg.model)
         if (immediate) {
+            BackgroundLlmRunner.stopManagedModelAsync(cfg.baseUrl, cfg.model)
             onDeviceBackend.unload()
             return
         }
+        val delaySec = idleUnloadDelaySeconds()
+        if (delaySec < 0) {
+            // Keep Loaded (-1): retain model in RAM until model switch, deletion, or low-memory callback
+            return
+        }
+        BackgroundLlmRunner.stopManagedModelAsync(cfg.baseUrl, cfg.model)
         Thread({
-            try {
-                Thread.sleep(15_000L)
-            } catch (_: InterruptedException) {
-                return@Thread
+            if (delaySec > 0) {
+                try {
+                    Thread.sleep(delaySec * 1000L)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
             }
             if (unloadSeq.get() == seq) {
                 onDeviceBackend.unload()

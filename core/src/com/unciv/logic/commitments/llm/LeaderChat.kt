@@ -153,7 +153,8 @@ object ChatPromptBuilder {
         playerText: String = "",
         recentPlayerTexts: List<String> = emptyList(),
         toneNote: String = "",
-        proposalDirective: String = ""
+        proposalDirective: String = "",
+        maxReplyTokens: Int = ChatSession.CHAT_TOKEN_BUDGET
     ): String = buildString {
         val playerIdentity = when {
             profile.playerLeaderName.isNotBlank() && profile.playerNationName.isNotBlank() ->
@@ -216,7 +217,12 @@ object ChatPromptBuilder {
         if (safeToneNote.isNotBlank()) appendLine("Context on their latest remark (do not repeat any labels): $safeToneNote")
         if (proposalDirective.isNotBlank()) appendLine(proposalDirective)
         appendLine("How to speak:")
-        val lengthRule = if (proposalDirective.isBlank()) "one to two vivid, natural sentences" else "two natural sentences"
+        val lengthRule = when {
+            maxReplyTokens <= ChatSession.BRIEF_CHAT_TOKEN_BUDGET + 10 -> "one concise sentence"
+            maxReplyTokens >= ChatSession.DETAILED_CHAT_TOKEN_BUDGET - 10 -> "two to three natural sentences"
+            proposalDirective.isBlank() -> "one to two vivid, natural sentences"
+            else -> "two natural sentences"
+        }
         appendLine("- Speak only in words, in your own voice, in $lengthRule. No actions, descriptions or text in brackets.")
         appendLine("- ALWAYS speak directly in the first person ('I', 'my', 'we') addressing the other ruler as 'you'. Stay deeply in character as ${profile.leaderName} of ${profile.nationName}. Never use modern AI or corporate-diplomat clichés ('I appreciate your honesty', 'delicate balance of power', 'mutual respect', 'diplomatic solutions', 'cultural exchange', 'global economy', 'strategic alliances', 'potential benefits', 'consider this proposal carefully').")
         appendLine("- Write numbers above 20 as digits (e.g. 272, 350, 993) rather than spelling them out in words.")
@@ -453,7 +459,10 @@ object ReplyCleaner {
 class ChatSession(
     private val backend: LlmBackend,
     private val maxHistory: Int = 8,
-    private val reasoningEffort: () -> String? = { null }
+    private val reasoningEffort: () -> String? = { null },
+    private val chatTokenBudget: () -> Int = { CHAT_TOKEN_BUDGET },
+    private val dealTokenBudget: () -> Int = { DEAL_TOKEN_BUDGET },
+    private val temperatureProvider: () -> Float = { DEFAULT_TEMPERATURE }
 ) {
     data class Message(val fromPlayer: Boolean, val text: String)
 
@@ -518,16 +527,22 @@ class ChatSession(
         val recentPlayerTexts = snapshot.dropLast(1).filter { it.fromPlayer }.takeLast(1).map { it.text }
         val effort = reasoningEffort()
         val nonThinking = effort != null && effort.equals("none", ignoreCase = true)
+        val configuredChatTokens = chatTokenBudget().coerceIn(50, 260)
+        val configuredDealTokens = dealTokenBudget().coerceIn(80, 300)
         val tokenBudget = when {
             !nonThinking -> REPLY_TOKEN_BUDGET
-            proposalDirective.isNotBlank() -> DEAL_TOKEN_BUDGET
-            else -> CHAT_TOKEN_BUDGET
+            proposalDirective.isNotBlank() -> configuredDealTokens
+            else -> configuredChatTokens
         }
+        val configuredTemp = temperatureProvider().coerceIn(0.20f, 1.00f)
         val request = LlmRequest(
-            system = ChatPromptBuilder.systemPrompt(profile, facts, last.text, recentPlayerTexts, toneNote, proposalDirective),
+            system = ChatPromptBuilder.systemPrompt(
+                profile, facts, last.text, recentPlayerTexts, toneNote, proposalDirective,
+                maxReplyTokens = configuredChatTokens
+            ),
             user = last.text,
             maxTokens = tokenBudget,
-            temperature = 0.78f,
+            temperature = configuredTemp,
             history = history,
             reasoningEffort = effort
         )
@@ -675,14 +690,19 @@ class ChatSession(
         return reply(profile, facts)
     }
 
-    private companion object {
+    companion object {
         /**
          * Generous on purpose: models that think before answering spend tokens on that first, and an exhausted
          * budget means an empty reply. Models that do not think stop by themselves after a sentence or two.
          */
         const val REPLY_TOKEN_BUDGET = 1024
+        const val BRIEF_CHAT_TOKEN_BUDGET = 75
+        const val BRIEF_DEAL_TOKEN_BUDGET = 110
         const val CHAT_TOKEN_BUDGET = 115
         const val DEAL_TOKEN_BUDGET = 155
+        const val DETAILED_CHAT_TOKEN_BUDGET = 180
+        const val DETAILED_DEAL_TOKEN_BUDGET = 220
+        const val DEFAULT_TEMPERATURE = 0.70f
 
         fun inCharacterFallback(profile: LeaderProfile, salt: Int): String {
             val isHostile = profile.atWar || profile.relationship == "Enemy" || profile.relationship == "Unforgivable"

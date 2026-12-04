@@ -508,7 +508,13 @@ class NegotiationSystem(private val gameInfo: GameInfo) {
     private val backend: LlmBackend by lazy { LlmSettings.createBackend() }
 
     private fun newSession(): ChatSession =
-        ChatSession(backend, reasoningEffort = { LlmSettings.reasoningEffort })
+        ChatSession(
+            backend = backend,
+            reasoningEffort = { LlmSettings.reasoningEffort },
+            chatTokenBudget = { LlmSettings.replyLengthPreset().chatTokens },
+            dealTokenBudget = { LlmSettings.replyLengthPreset().dealTokens },
+            temperatureProvider = { LlmSettings.temperature() }
+        )
 
     fun chatWith(ai: Civilization, human: Civilization): ChatSession =
         ChatStore.sessionFor(gameInfo.gameId, gameInfo.chatData, "${ai.civID}>${human.civID}", ::newSession)

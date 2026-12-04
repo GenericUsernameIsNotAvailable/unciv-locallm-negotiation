@@ -30,6 +30,18 @@ static int clampInt(int v, int lo, int hi) {
     return std::min(std::max(v, lo), hi);
 }
 
+// C++11/14-compatible Flash Attention setter across newer (flash_attn_type) and older (flash_attn) llama.cpp headers.
+template <typename T>
+static auto enableFlashAttentionImpl(T& p, int) -> decltype(p.flash_attn_type, void()) {
+    p.flash_attn_type = static_cast<decltype(p.flash_attn_type)>(1); // LLAMA_FLASH_ATTN_TYPE_ENABLED
+}
+template <typename T>
+static auto enableFlashAttentionImpl(T& p, long) -> decltype(p.flash_attn, void()) {
+    p.flash_attn = true;
+}
+template <typename T>
+static void enableFlashAttentionImpl(T&, ...) {}
+
 static std::pair<int, int> computeOptimalThreadCounts() {
     unsigned int hw = std::thread::hardware_concurrency();
     if (hw <= 4) {
@@ -214,7 +226,7 @@ static jstring generateInternal(
         return env->NewStringUTF("");
     }
 
-    const int tokenCap = (maxTokens > 0 && maxTokens <= 240) ? maxTokens : 120;
+    const int tokenCap = (maxTokens > 0 && maxTokens <= 320) ? maxTokens : 120;
     if (static_cast<int>(tokens.size()) + tokenCap + 16 > holder->contextSize) {
         int maxPromptTokens = std::max(128, holder->contextSize - tokenCap - 16);
         if (static_cast<int>(tokens.size()) > maxPromptTokens) {
@@ -355,9 +367,13 @@ static jstring generateInternal(
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL
-Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
-    JNIEnv* env, jclass, jstring modelPathJ, jint contextSize, jint gpuLayers
+static jlong loadModelInternal(
+    JNIEnv* env,
+    jstring modelPathJ,
+    jint contextSize,
+    jint gpuLayers,
+    jint requestedDecodeThreads,
+    jboolean quantizeKv
 ) {
     llama_backend_init();
     const char* path = env->GetStringUTFChars(modelPathJ, nullptr);
@@ -367,10 +383,12 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
     env->ReleaseStringUTFChars(modelPathJ, path);
     if (!model) return 0;
 
-    int ctxLen = contextSize > 0 ? contextSize : 2048;
-    std::pair<int, int> threads = computeOptimalThreadCounts();
-    int decodeThreads = threads.first;
-    int batchThreads = threads.second;
+    int ctxLen = contextSize > 0 ? clampInt(contextSize, 512, 8192) : 2048;
+    std::pair<int, int> autoThreads = computeOptimalThreadCounts();
+    int decodeThreads = (requestedDecodeThreads > 0)
+        ? clampInt(requestedDecodeThreads, 1, 16)
+        : autoThreads.first;
+    int batchThreads = std::max(decodeThreads, autoThreads.second);
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = ctxLen;
@@ -379,12 +397,42 @@ Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
     cparams.n_threads = decodeThreads;
     cparams.n_threads_batch = batchThreads;
 
-    llama_context* ctx = llama_init_from_model(model, cparams);
+    llama_context* ctx = nullptr;
+    if (quantizeKv == JNI_TRUE) {
+        llama_context_params qparams = cparams;
+        qparams.type_k = GGML_TYPE_Q8_0;
+        qparams.type_v = GGML_TYPE_Q8_0;
+        enableFlashAttentionImpl(qparams, 0);
+        ctx = llama_init_from_model(model, qparams);
+    }
+    if (!ctx) {
+        ctx = llama_init_from_model(model, cparams);
+    }
     if (!ctx) {
         llama_model_free(model);
         return 0;
     }
     return reinterpret_cast<jlong>(new UncivLlamaHolder{model, ctx, ctxLen, decodeThreads, batchThreads, {}});
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModel(
+    JNIEnv* env, jclass, jstring modelPathJ, jint contextSize, jint gpuLayers
+) {
+    return loadModelInternal(env, modelPathJ, contextSize, gpuLayers, 0, JNI_FALSE);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_unciv_logic_commitments_llm_JniLlamaCppBridge_nativeLoadModelConfigured(
+    JNIEnv* env,
+    jclass,
+    jstring modelPathJ,
+    jint contextSize,
+    jint gpuLayers,
+    jint decodeThreads,
+    jboolean quantizeKv
+) {
+    return loadModelInternal(env, modelPathJ, contextSize, gpuLayers, decodeThreads, quantizeKv);
 }
 
 JNIEXPORT jstring JNICALL

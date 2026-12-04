@@ -485,4 +485,97 @@ class Stage14Tests {
             com.unciv.logic.negotiation.NegotiationSystem.hasTradeOrBargainingCue("I offer 100 gold for your cotton", hasPreviousDraft = false)
         )
     }
+
+    @Test
+    fun `v137 LlmSettings persists, clamps, and resets all 5 tuning parameters and animated portraits`() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("unciv-llm-v137-tuning").toFile()
+        val prevDir = com.unciv.logic.negotiation.PlatformLlm.modelsDirectory
+        try {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = tmpDir
+            com.unciv.logic.negotiation.LlmSettings.resetCachedSettingsForTest()
+
+            com.unciv.logic.negotiation.LlmSettings.setReplyLengthPreset(com.unciv.logic.negotiation.ReplyLengthPreset.Brief)
+            com.unciv.logic.negotiation.LlmSettings.setTemperature(1.50f) // clamps to 1.00
+            com.unciv.logic.negotiation.LlmSettings.setContextWindow(1024)
+            com.unciv.logic.negotiation.LlmSettings.setDecodeThreads(4)
+            com.unciv.logic.negotiation.LlmSettings.setIdleUnloadDelaySeconds(-5) // clamps to -1 (Keep Loaded)
+            com.unciv.logic.negotiation.LlmSettings.setAnimatedPortraitsEnabled(false)
+
+            // Simulate app restart by clearing in-memory cache and reloading from llm-settings.properties
+            com.unciv.logic.negotiation.LlmSettings.resetCachedSettingsForTest()
+            Assert.assertEquals(com.unciv.logic.negotiation.ReplyLengthPreset.Brief, com.unciv.logic.negotiation.LlmSettings.replyLengthPreset())
+            Assert.assertEquals(1.00f, com.unciv.logic.negotiation.LlmSettings.temperature(), 0.001f)
+            Assert.assertEquals(1024, com.unciv.logic.negotiation.LlmSettings.contextWindow())
+            Assert.assertEquals(4, com.unciv.logic.negotiation.LlmSettings.decodeThreads())
+            Assert.assertEquals(-1, com.unciv.logic.negotiation.LlmSettings.idleUnloadDelaySeconds())
+            Assert.assertFalse(com.unciv.logic.negotiation.LlmSettings.animatedPortraitsEnabled())
+
+            // Reset to recommended defaults
+            com.unciv.logic.negotiation.LlmSettings.resetTuningToDefaults()
+            Assert.assertEquals(com.unciv.logic.negotiation.ReplyLengthPreset.Balanced, com.unciv.logic.negotiation.LlmSettings.replyLengthPreset())
+            Assert.assertEquals(0.70f, com.unciv.logic.negotiation.LlmSettings.temperature(), 0.001f)
+            Assert.assertEquals(2048, com.unciv.logic.negotiation.LlmSettings.contextWindow())
+            Assert.assertEquals(0, com.unciv.logic.negotiation.LlmSettings.decodeThreads())
+            Assert.assertEquals(15, com.unciv.logic.negotiation.LlmSettings.idleUnloadDelaySeconds())
+            Assert.assertTrue(com.unciv.logic.negotiation.LlmSettings.animatedPortraitsEnabled())
+        } finally {
+            com.unciv.logic.negotiation.PlatformLlm.modelsDirectory = prevDir
+            com.unciv.logic.negotiation.LlmSettings.resetCachedSettingsForTest()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `v137 Brief mode tightens system prompt to one concise sentence and Detailed allows 2-3 sentences`() {
+        val f = Fixture()
+        val facts = NegotiationFacts.build(f.manager, "Rome", "Spain")
+        val profile = LeaderProfile(
+            leaderName = "Augustus Caesar",
+            nationName = "Rome",
+            traits = listOf("ambitious"),
+            relationship = "Neutral",
+            atWar = false,
+            giftCredit = 0,
+            strength = "equal"
+        )
+        val briefPrompt = ChatPromptBuilder.systemPrompt(profile, facts, maxReplyTokens = 75)
+        Assert.assertTrue("Brief mode must tighten prompt to one concise sentence", briefPrompt.contains("one concise sentence"))
+
+        val detailedPrompt = ChatPromptBuilder.systemPrompt(profile, facts, maxReplyTokens = 180)
+        Assert.assertTrue("Detailed mode should allow two to three natural sentences", detailedPrompt.contains("two to three natural sentences"))
+    }
+
+    @Test
+    fun `v137 SpeechCadenceController drives visemes from tokens and audio amplitude and LeaderMoodResolver maps states`() {
+        val driver = com.unciv.ui.screens.diplomacyscreen.SpeechCadenceController()
+        Assert.assertEquals(com.unciv.ui.screens.diplomacyscreen.MouthShape.CLOSED, driver.currentMouthShape)
+
+        driver.onTokenChunk("Ah, Rome!")
+        driver.update(0.06f)
+        Assert.assertEquals(com.unciv.ui.screens.diplomacyscreen.MouthShape.WIDE_AH, driver.currentMouthShape)
+        Assert.assertTrue(driver.currentAmplitude > 0.5f)
+        Assert.assertTrue(driver.isSpeaking)
+
+        // Direct Phase-2 TTS RMS amplitude hook overrides cleanly
+        driver.onAudioAmplitude(0.75f, com.unciv.ui.screens.diplomacyscreen.MouthShape.ROUND_OH)
+        Assert.assertEquals(com.unciv.ui.screens.diplomacyscreen.MouthShape.ROUND_OH, driver.currentMouthShape)
+        Assert.assertEquals(0.75f, driver.currentAmplitude, 0.001f)
+
+        driver.stopSpeaking()
+        Assert.assertEquals(com.unciv.ui.screens.diplomacyscreen.MouthShape.CLOSED, driver.currentMouthShape)
+        Assert.assertFalse(driver.isSpeaking)
+
+        Assert.assertEquals(
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodState.PLEASED,
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodResolver.resolve("Friend", atWar = false)
+        )
+        Assert.assertEquals(
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodState.SCEPTICAL,
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodResolver.resolve("Neutral", atWar = false, recentTrackedBluff = true)
+        )
+        Assert.assertEquals(
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodState.FURIOUS,
+            com.unciv.ui.screens.diplomacyscreen.LeaderMoodResolver.resolve("Enemy", atWar = true)
+        )
+    }
 }

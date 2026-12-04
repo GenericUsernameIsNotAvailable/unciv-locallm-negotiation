@@ -147,6 +147,10 @@ interface NativeLlmBridge {
     /** Loads the quantized model file at [modelPath] into native memory. */
     fun loadModel(modelPath: String, contextSize: Int = 2048, gpuLayers: Int = 99)
 
+    /** Extended load overload allowing explicit decode thread count (0 = Auto). Defaults to 3-arg [loadModel]. */
+    fun loadModel(modelPath: String, contextSize: Int, gpuLayers: Int, decodeThreads: Int) =
+        loadModel(modelPath, contextSize, gpuLayers)
+
     /** Frees native model weights and KV-cache memory when leaving the diplomacy screen. */
     fun unloadModel()
 
@@ -453,7 +457,9 @@ object BackgroundLlmRunner {
     fun ensureRunning(
         configuredBaseUrl: String,
         spec: MobileModelSpec,
-        modelManager: OnDeviceModelManager
+        modelManager: OnDeviceModelManager,
+        contextSize: Int = 2048,
+        decodeThreads: Int = 0
     ): String = synchronized(lock) {
         val now = System.currentTimeMillis()
         val currentManagedUrl = activeManagedUrl
@@ -474,14 +480,17 @@ object BackgroundLlmRunner {
                 return STANDALONE_GGUF_URL
             }
             val modelFile = modelManager.modelFile(spec)
-            val cmd = listOf(
-                llamaBin.absolutePath,
-                "-m", modelFile.absolutePath,
-                "--host", "127.0.0.1",
-                "--port", "11435",
-                "-c", "4096",
-                "-ngl", "99"
-            )
+            val cmd = buildList {
+                add(llamaBin.absolutePath)
+                add("-m"); add(modelFile.absolutePath)
+                add("--host"); add("127.0.0.1")
+                add("--port"); add("11435")
+                add("-c"); add(contextSize.coerceIn(1024, 4096).toString())
+                add("-ngl"); add("99")
+                if (decodeThreads > 0) {
+                    add("-t"); add(decodeThreads.coerceIn(1, 16).toString())
+                }
+            }
             if (spawnAndAwait(cmd, llamaBin.parentFile, STANDALONE_GGUF_URL, maxWaitMs = 25_000L)) {
                 activeManagedUrl = STANDALONE_GGUF_URL
                 activeManagedLabel = "Local GGUF (${spec.fileName} — auto-started in background)"
@@ -707,10 +716,14 @@ class OnDeviceLlmBackend(
     private val bridgeProvider: () -> NativeLlmBridge?,
     private val modelManager: OnDeviceModelManager,
     private val selectedSpec: () -> MobileModelSpec,
-    private val fallbackSpecProvider: () -> MobileModelSpec = { MobileModelSpec.fallbackSpec() }
+    private val fallbackSpecProvider: () -> MobileModelSpec = { MobileModelSpec.fallbackSpec() },
+    private val contextSizeProvider: () -> Int = { 2048 },
+    private val decodeThreadsProvider: () -> Int = { 0 }
 ) : LlmBackend {
     private val lock = Any()
     private var loadedPath: String? = null
+    private var loadedContextSize: Int = 2048
+    private var loadedDecodeThreads: Int = 0
 
     /**
      * Resolves which downloaded model should actually run:
@@ -764,18 +777,24 @@ class OnDeviceLlmBackend(
 
     private fun loadWithFallback(bridge: NativeLlmBridge, spec: MobileModelSpec) {
         val path = modelManager.modelFile(spec).absolutePath
-        if (bridge.isLoaded && loadedPath == path) return
+        val ctxSize = contextSizeProvider().coerceIn(1024, 4096)
+        val threads = decodeThreadsProvider().coerceIn(0, 16)
+        if (bridge.isLoaded && loadedPath == path && loadedContextSize == ctxSize && loadedDecodeThreads == threads) return
         try {
             if (bridge.isLoaded) bridge.unloadModel()
-            bridge.loadModel(path)
+            bridge.loadModel(path, ctxSize, 99, threads)
             loadedPath = path
+            loadedContextSize = ctxSize
+            loadedDecodeThreads = threads
         } catch (primaryError: Exception) {
             val fallback = fallbackSpecProvider()
             val fallbackPath = modelManager.modelFile(fallback).absolutePath
             if (fallbackPath != path && modelManager.isDownloaded(fallback)) {
                 if (bridge.isLoaded) bridge.unloadModel()
-                bridge.loadModel(fallbackPath)
+                bridge.loadModel(fallbackPath, ctxSize, 99, threads)
                 loadedPath = fallbackPath
+                loadedContextSize = ctxSize
+                loadedDecodeThreads = threads
             } else {
                 throw primaryError
             }
@@ -829,11 +848,23 @@ object JniLlamaCppBridge : NativeLlmBridge {
     override val isLoaded: Boolean get() = modelHandle != 0L
 
     override fun loadModel(modelPath: String, contextSize: Int, gpuLayers: Int) {
+        loadModel(modelPath, contextSize, gpuLayers, decodeThreads = 0)
+    }
+
+    override fun loadModel(modelPath: String, contextSize: Int, gpuLayers: Int, decodeThreads: Int) {
         if (!libraryLinked) throw LlmException("Native on-device library 'unciv_llama' is not linked in this build.")
         if (modelHandle != 0L) unloadModel()
         activeModelPath = modelPath
         activeChatTemplate = ""
-        modelHandle = nativeLoadModel(modelPath, contextSize, gpuLayers)
+        val lower = modelPath.lowercase(Locale.ROOT)
+        val isHybridOrIswa = lower.contains("gemma-4") || lower.contains("gemma4") ||
+            lower.contains("lfm") || lower.contains("qwen3.5") || lower.contains("qwen-3.5")
+        val quantizeKv = !isHybridOrIswa
+        modelHandle = try {
+            nativeLoadModelConfigured(modelPath, contextSize, gpuLayers, decodeThreads, quantizeKv)
+        } catch (_: UnsatisfiedLinkError) {
+            nativeLoadModel(modelPath, contextSize, gpuLayers)
+        }
         if (modelHandle == 0L) throw LlmException("Failed to load on-device GGUF model at $modelPath")
         activeChatTemplate = try { nativeGetChatTemplate(modelHandle) } catch (_: Throwable) { "" }
     }
@@ -992,6 +1023,13 @@ object JniLlamaCppBridge : NativeLlmBridge {
     }
 
     @JvmStatic private external fun nativeLoadModel(modelPath: String, contextSize: Int, gpuLayers: Int): Long
+    @JvmStatic private external fun nativeLoadModelConfigured(
+        modelPath: String,
+        contextSize: Int,
+        gpuLayers: Int,
+        decodeThreads: Int,
+        quantizeKv: Boolean
+    ): Long
     @JvmStatic private external fun nativeGetChatTemplate(handle: Long): String
     @JvmStatic private external fun nativePrePrefill(handle: Long, promptPrefix: String)
     @JvmStatic private external fun nativeFreeModel(handle: Long)
