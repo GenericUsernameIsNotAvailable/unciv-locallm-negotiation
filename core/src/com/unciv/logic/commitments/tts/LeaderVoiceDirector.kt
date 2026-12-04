@@ -19,8 +19,8 @@ enum class DiplomacyVoiceEvent {
  * falling back cleanly to 5 personality archetypes, and injects rate-limited paralinguistic cues (max 1/turn).
  */
 object LeaderVoiceDirector {
-    private val cuePattern = Regex("""\[(?:laugh|chuckle|sigh|cough|gasp)]""", RegexOption.IGNORE_CASE)
-    private val jsonEntryRegex = Regex(""""([^"]+)"\s*:\s*\{([^}]*)}""")
+    private val cuePattern = Regex("""\[(?:laugh|chuckle|sigh|cough|gasp)\]""", RegexOption.IGNORE_CASE)
+    private val jsonEntryRegex = Regex(""""([^"]+)"\s*:\s*\{([^}]*)\}""")
     private val jsonFieldRegex = Regex(""""([^"]+)"\s*:\s*"([^"]*)"""")
 
     private val femaleLeaderHints = setOf(

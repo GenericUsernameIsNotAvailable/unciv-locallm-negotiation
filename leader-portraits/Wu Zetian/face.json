@@ -1,0 +1,15 @@
+{
+  "civ": "China",
+  "mouthX": 0.5,
+  "mouthY": 0.515,
+  "mouthWidth": 0.085,
+  "mouthHeight": 0.036,
+  "leftEyeX": 0.445,
+  "leftEyeY": 0.41,
+  "rightEyeX": 0.555,
+  "rightEyeY": 0.41,
+  "eyeWidth": 0.074,
+  "eyeHeight": 0.032,
+  "skinHex": "#E9C8B2",
+  "lipHex": "#C66558"
+}

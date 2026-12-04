@@ -1,0 +1,15 @@
+{
+  "civ": "Japan",
+  "mouthX": 0.5,
+  "mouthY": 0.538,
+  "mouthWidth": 0.115,
+  "mouthHeight": 0.042,
+  "leftEyeX": 0.425,
+  "leftEyeY": 0.385,
+  "rightEyeX": 0.565,
+  "rightEyeY": 0.385,
+  "eyeWidth": 0.084,
+  "eyeHeight": 0.034,
+  "skinHex": "#DFB188",
+  "lipHex": "#B3735C"
+}

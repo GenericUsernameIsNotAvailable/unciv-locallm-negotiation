@@ -259,6 +259,7 @@ internal class ChatTable(
         if (newStage == null) {
             events.stopReceiving()
             ttsPlayer.stopAndFlush()
+            portraitActor.dispose()
         }
     }
 

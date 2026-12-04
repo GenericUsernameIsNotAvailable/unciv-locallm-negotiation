@@ -578,4 +578,39 @@ class Stage14Tests {
             com.unciv.ui.screens.diplomacyscreen.LeaderMoodResolver.resolve("Enemy", atWar = true)
         )
     }
+
+    @Test
+    fun `FaceLandmarkConfig parses and clamps landmark JSON safely`() {
+        val cfg = com.unciv.ui.screens.diplomacyscreen.FaceLandmarkConfig.parseJson(
+            """{"mouthX": 0.51, "mouthY": 0.49, "mouthWidth": 0.13, "mouthHeight": 0.99, "skinHex": "#D6A07A", "lipHex": "#B36F58"}"""
+        )
+        Assert.assertEquals(0.51f, cfg.mouthX, 0.001f)
+        Assert.assertEquals(0.49f, cfg.mouthY, 0.001f)
+        Assert.assertEquals(0.15f, cfg.mouthHeight, 0.001f)
+        Assert.assertEquals("#D6A07A", cfg.skinHex)
+        Assert.assertEquals("#B36F58", cfg.lipHex)
+    }
+
+    @Test
+    fun `LeaderPortraitPack resolves loose portrait directories by leader or civ name`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("unciv-portraits-test").toFile()
+        try {
+            val augustusDir = java.io.File(tempRoot, "Augustus Caesar").apply { mkdirs() }
+            java.io.File(augustusDir, "base.png").writeBytes(byteArrayOf(1, 2, 3, 4))
+            java.io.File(augustusDir, "face.json").writeText("""{"mouthX": 0.505, "mouthY": 0.495}""")
+
+            val byLeader = com.unciv.ui.screens.diplomacyscreen.LeaderPortraitPack.findLeaderDirectory(
+                leaderName = "Augustus Caesar",
+                civName = "Rome",
+                customRoot = tempRoot
+            )
+            Assert.assertEquals(augustusDir.absolutePath, byLeader?.absolutePath)
+            Assert.assertEquals(1, com.unciv.ui.screens.diplomacyscreen.LeaderPortraitPack.countInstalledPortraits(tempRoot))
+
+            val cfg = com.unciv.ui.screens.diplomacyscreen.LeaderPortraitPack.loadFaceConfig(augustusDir)
+            Assert.assertEquals(0.505f, cfg.mouthX, 0.001f)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

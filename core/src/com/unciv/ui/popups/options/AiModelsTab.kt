@@ -400,7 +400,7 @@ internal class AiModelsTab(
         }
         card.add(animBtn).colspan(2).left().padTop(2f).row()
         card.add(
-            "Shows a lightweight 60 FPS speech-reactive leader portrait in Diplomacy chat. Disable on very old devices if desired."
+            "Shows animated talking leader portraits (breathing, blinking, moving lips) in Diplomacy chat. Installed face packs: ${com.unciv.ui.screens.diplomacyscreen.LeaderPortraitPack.countInstalledPortraits()}. Folder: ${com.unciv.ui.screens.diplomacyscreen.LeaderPortraitPack.resolvePortraitsDirectory().absolutePath}"
                 .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
         ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(8f).row()
 

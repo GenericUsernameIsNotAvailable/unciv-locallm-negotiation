@@ -1,0 +1,15 @@
+{
+  "civ": "Sweden",
+  "mouthX": 0.52,
+  "mouthY": 0.465,
+  "mouthWidth": 0.105,
+  "mouthHeight": 0.04,
+  "leftEyeX": 0.45,
+  "leftEyeY": 0.315,
+  "rightEyeX": 0.575,
+  "rightEyeY": 0.315,
+  "eyeWidth": 0.08,
+  "eyeHeight": 0.035,
+  "skinHex": "#E6B896",
+  "lipHex": "#C47B63"
+}

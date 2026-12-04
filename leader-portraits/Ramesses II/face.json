@@ -1,0 +1,15 @@
+{
+  "civ": "Egypt",
+  "mouthX": 0.5,
+  "mouthY": 0.52,
+  "mouthWidth": 0.12,
+  "mouthHeight": 0.044,
+  "leftEyeX": 0.425,
+  "leftEyeY": 0.365,
+  "rightEyeX": 0.575,
+  "rightEyeY": 0.365,
+  "eyeWidth": 0.088,
+  "eyeHeight": 0.036,
+  "skinHex": "#CC8F5E",
+  "lipHex": "#A86949"
+}

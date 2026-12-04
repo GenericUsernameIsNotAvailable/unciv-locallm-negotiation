@@ -13,7 +13,7 @@ object TtsTextSanitiser {
     private val boldMarkdown = Regex("""\*\*([^*]+)\*\*""")
     private val stageDirectionAsterisks = Regex("""\*[^*]{1,80}\*""")
     private val parentheticalStage = Regex("""\([^)]{1,80}\)""")
-    private val anyBracketTag = Regex("""\[[^]]{1,40}]""")
+    private val anyBracketTag = Regex("""\[[^\]]{1,40}\]""")
     private val markdownFormatting = Regex("""[*_`#>]""")
     private val repeatedBang = Regex("""!{2,}""")
     private val repeatedQuestion = Regex("""\?{2,}""")
