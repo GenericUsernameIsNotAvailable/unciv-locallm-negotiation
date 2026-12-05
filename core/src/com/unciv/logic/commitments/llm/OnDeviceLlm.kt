@@ -426,6 +426,9 @@ object BackgroundLlmRunner {
     private var activeManagedLabel: String? = null
 
     @Volatile
+    private var activeResolvedModelName: String? = null
+
+    @Volatile
     private var lastVerifiedAliveMs: Long = 0L
 
     /** Pluggable hooks for deterministic unit testing without spawning real OS processes in test suites. */
@@ -449,6 +452,9 @@ object BackgroundLlmRunner {
 
     val managedStatusLabel: String?
         get() = activeManagedLabel
+
+    val resolvedModelName: String?
+        get() = activeResolvedModelName
 
     /**
      * Ensures a local neural language model is running in the background and returns the active OpenAI-compatible
@@ -476,6 +482,7 @@ object BackgroundLlmRunner {
             if (isEndpointAlive(STANDALONE_GGUF_URL)) {
                 activeManagedUrl = STANDALONE_GGUF_URL
                 activeManagedLabel = "Local GGUF (${spec.fileName} — running in background)"
+                activeResolvedModelName = spec.ollamaTag
                 lastVerifiedAliveMs = System.currentTimeMillis()
                 return STANDALONE_GGUF_URL
             }
@@ -494,6 +501,7 @@ object BackgroundLlmRunner {
             if (spawnAndAwait(cmd, llamaBin.parentFile, STANDALONE_GGUF_URL, maxWaitMs = 25_000L)) {
                 activeManagedUrl = STANDALONE_GGUF_URL
                 activeManagedLabel = "Local GGUF (${spec.fileName} — auto-started in background)"
+                activeResolvedModelName = spec.ollamaTag
                 lastVerifiedAliveMs = System.currentTimeMillis()
                 return STANDALONE_GGUF_URL
             }
@@ -502,9 +510,7 @@ object BackgroundLlmRunner {
         // 2. Check if the configured local endpoint (e.g. localhost:11434) is already awake
         if (isEndpointAlive(configuredBaseUrl)) {
             lastVerifiedAliveMs = System.currentTimeMillis()
-            if (activeManagedLabel == null) {
-                activeManagedLabel = "Local Model (${spec.ollamaTag} — active)"
-            }
+            updateLabelFromServerModels(configuredBaseUrl, spec.ollamaTag, autoStarted = false)
             return configuredBaseUrl
         }
 
@@ -514,8 +520,8 @@ object BackgroundLlmRunner {
             val cmd = listOf(ollamaBin.absolutePath, "serve")
             if (spawnAndAwait(cmd, ollamaBin.parentFile, configuredBaseUrl, maxWaitMs = 20_000L)) {
                 activeManagedUrl = configuredBaseUrl
-                activeManagedLabel = "Local Model (${spec.ollamaTag} — auto-started in background)"
                 lastVerifiedAliveMs = System.currentTimeMillis()
+                updateLabelFromServerModels(configuredBaseUrl, spec.ollamaTag, autoStarted = true)
                 return configuredBaseUrl
             }
         } else if (testProcessSpawner != null) {
@@ -523,12 +529,70 @@ object BackgroundLlmRunner {
             if (spawnAndAwait(cmd, null, configuredBaseUrl, maxWaitMs = 2_000L)) {
                 activeManagedUrl = configuredBaseUrl
                 activeManagedLabel = "Local Model (${spec.ollamaTag} — auto-started in background)"
+                activeResolvedModelName = spec.ollamaTag
                 lastVerifiedAliveMs = System.currentTimeMillis()
                 return configuredBaseUrl
             }
         }
 
+        activeManagedLabel = null
+        activeResolvedModelName = null
         return configuredBaseUrl
+    }
+
+    private fun updateLabelFromServerModels(baseUrl: String, requestedTag: String, autoStarted: Boolean) {
+        if (testEndpointProbe != null || testProcessSpawner != null) {
+            activeResolvedModelName = requestedTag
+            activeManagedLabel = if (autoStarted) {
+                "Local Model ($requestedTag — auto-started in background)"
+            } else {
+                "Local Model ($requestedTag — active)"
+            }
+            return
+        }
+        val served = listServedModels(baseUrl)
+        val exactMatch = served.firstOrNull {
+            it.equals(requestedTag, ignoreCase = true) ||
+                it.startsWith("$requestedTag:", ignoreCase = true)
+        }
+        when {
+            exactMatch != null -> {
+                activeResolvedModelName = exactMatch
+                activeManagedLabel = "Local Server ($exactMatch — ready)"
+            }
+            served.isNotEmpty() -> {
+                val fallback = served.first()
+                activeResolvedModelName = fallback
+                activeManagedLabel = "Local Server ($fallback — ready; '$requestedTag' not installed)"
+            }
+            else -> {
+                activeResolvedModelName = null
+                activeManagedLabel = "Local server awake, but no models installed — download a model in AI Model Setup"
+            }
+        }
+    }
+
+    /** Queries OpenAI-compatible `GET {baseUrl}/models` and returns installed model IDs. */
+    fun listServedModels(baseUrl: String): List<String> {
+        val url = "${baseUrl.trimEnd('/')}/models"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URI(url).toURL().openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 600
+            conn.readTimeout = 1200
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            Regex("\"id\"\\s*:\\s*\"([^\"]+)\"").findAll(body)
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList()
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     /** Returns true if a local model endpoint is currently responding. */
@@ -629,6 +693,7 @@ object BackgroundLlmRunner {
         managedProcess = null
         activeManagedUrl = null
         activeManagedLabel = null
+        activeResolvedModelName = null
         lastVerifiedAliveMs = 0L
         if (proc != null) {
             try {

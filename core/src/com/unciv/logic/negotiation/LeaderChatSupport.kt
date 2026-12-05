@@ -807,6 +807,7 @@ object LlmSettings {
         val (activeSpec, usingFallback) = onDeviceBackend.resolveActiveSpec()
         val downloaded = modelManager.isDownloaded(activeSpec)
         val bridge = PlatformLlm.nativeBridge
+        val hasLlamaServer = modelManager.findLlamaServerBinary() != null
         val roleTag = if (usingFallback) "Fastest Fallback" else "Default"
         return when {
             autoDownloadingNow ->
@@ -817,10 +818,12 @@ object LlmSettings {
                 "On-Device (${activeSpec.ollamaTag} [$roleTag], ${if (downloaded) "ready" else "not downloaded"})"
             BackgroundLlmRunner.managedStatusLabel != null ->
                 BackgroundLlmRunner.managedStatusLabel!!
-            downloaded ->
-                "Local GGUF (${activeSpec.ollamaTag} [$roleTag] - auto-starts)"
+            downloaded && hasLlamaServer ->
+                "Local GGUF (${activeSpec.ollamaTag} [$roleTag] - ready)"
+            downloaded && bridge == null ->
+                "GGUF downloaded (${activeSpec.fileName}), but native engine (libunciv_llama) is not bundled in this build"
             else ->
-                "Local Model (${current().model} - open AI Model Setup)"
+                "No local model active (${current().model} not downloaded - open AI Model Setup)"
         }
     }
 
@@ -843,7 +846,19 @@ object LlmSettings {
                 contextSize = contextWindow(),
                 decodeThreads = decodeThreads()
             )
-            return OpenAiCompatibleBackend(activeUrl, effectiveSpec.ollamaTag, cfg.apiKey).generate(request)
+            val isRealEnv = BackgroundLlmRunner.testEndpointProbe == null && BackgroundLlmRunner.testProcessSpawner == null
+            if (isRealEnv &&
+                modelManager.isDownloaded(effectiveSpec) &&
+                PlatformLlm.nativeBridge == null &&
+                modelManager.findLlamaServerBinary() == null &&
+                !BackgroundLlmRunner.isEndpointAlive(activeUrl)
+            ) {
+                throw com.unciv.logic.commitments.llm.LlmException(
+                    "Model '${effectiveSpec.fileName}' is downloaded, but the native on-device engine (libunciv_llama) is not bundled in this build and no local server is running at $activeUrl."
+                )
+            }
+            val modelToSend = BackgroundLlmRunner.resolvedModelName ?: effectiveSpec.ollamaTag
+            return OpenAiCompatibleBackend(activeUrl, modelToSend, cfg.apiKey).generate(request)
         }
     }
 

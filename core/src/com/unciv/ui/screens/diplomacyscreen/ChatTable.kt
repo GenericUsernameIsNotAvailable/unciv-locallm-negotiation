@@ -223,19 +223,10 @@ internal class ChatTable(
         )
 
         Concurrency.run("Warmup local LLM") {
-            if (LlmSettings.isUsingOnDevice() && LlmSettings.modelManager.downloadedModels().isEmpty()) {
-                val fallback = LlmSettings.fallbackModelSpec()
-                launchOnGLThread {
-                    modelLabel.setText("AI: Downloading fastest model (${fallback.ollamaTag}, ~${fallback.approxSizeMb} MB)...")
-                }
-                LlmSettings.ensureFastestFallbackDownloadedIfNone { doneMb, totalMb ->
-                    launchOnGLThread {
-                        modelLabel.setText("AI: Downloading fastest model (${fallback.ollamaTag}): $doneMb / $totalMb MB")
-                    }
-                }
+            if (!LlmSettings.isUsingOnDevice() || LlmSettings.modelManager.downloadedModels().isNotEmpty()) {
+                LlmSettings.warmUpBackgroundModel()
+                LlmSettings.prePrefillSystemPrompt(staticSystemPrompt)
             }
-            LlmSettings.warmUpBackgroundModel()
-            LlmSettings.prePrefillSystemPrompt(staticSystemPrompt)
             launchOnGLThread {
                 modelLabel.setText("AI: ${LlmSettings.statusDescription()}")
             }
@@ -370,7 +361,19 @@ internal class ChatTable(
 
         val hasCard = pendingDeal != null || pendingClassicTrade != null
         val visibleHeight = visibleArea.height.takeIf { it > 0f } ?: stageHeight
-        val chromeHeight = if (keyboardOpen) KEYBOARD_OPEN_CHROME_HEIGHT else NORMAL_CHROME_HEIGHT
+        headerRow.invalidateHierarchy()
+        headerRow.pack()
+        bottomRow.invalidateHierarchy()
+        bottomRow.pack()
+        val measuredHeader = headerRow.prefHeight.coerceAtLeast(if (keyboardOpen) 36f else 110f)
+        val measuredInput = input.prefHeight.coerceAtLeast(36f)
+        val measuredBottom = if (keyboardOpen) 0f else bottomRow.prefHeight.coerceAtLeast(42f)
+        val measuredQuick = if (keyboardOpen) 0f else QUICK_PROMPTS_HEIGHT
+        val verticalChromePad = topInset + keyboardInset + (if (keyboardOpen) 28f else 56f)
+        val measuredChrome = measuredHeader + measuredInput + measuredBottom + measuredQuick + verticalChromePad
+        val chromeHeight = measuredChrome.coerceAtLeast(
+            if (keyboardOpen) KEYBOARD_OPEN_CHROME_HEIGHT else NORMAL_CHROME_HEIGHT
+        )
         val cardHeight = if (hasCard) DEAL_CARD_ESTIMATED_HEIGHT else 0f
         val availableForScroll = (visibleHeight - chromeHeight - cardHeight)
             .coerceAtLeast(MIN_SCROLL_HEIGHT)
@@ -716,7 +719,7 @@ internal class ChatTable(
         popup.addGoodSizedLabel("On-Device AI Model Setup (100% Local)", size = 20).colspan(2).row()
         popup.addGoodSizedLabel("Active: ${LlmSettings.statusDescription()}", size = 14).colspan(2).padBottom(4f).row()
         popup.addGoodSizedLabel(
-            "★ Default = your preferred voice. ⚡ Fastest Fallback (~730 MB) is auto-downloaded only when no models exist; all other models are optional.",
+            "Download any model below on demand, then press 'Set as ★ Default' to use it in diplomacy chat.",
             size = 12
         ).colspan(2).padBottom(8f).row()
 

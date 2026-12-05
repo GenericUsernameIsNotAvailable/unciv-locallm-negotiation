@@ -57,9 +57,9 @@ internal class AiModelsTab(
         add(folderLabel).colspan(2).center().padBottom(6f).row()
 
         val guideText = "How models work:\n" +
-            "- ★ Default starts on LiquidAI LFM2.5 1.2B (~730 MB) for instant ~1s replies and minimal storage.\n" +
-            "- ⚡ Fastest Fallback (LFM2.5 1.2B) is only auto-downloaded when zero models exist on disk, so upgrading never adds unwanted storage.\n" +
-            "- Every primary model below completes all core negotiation features. Optional larger models (Llama 3.2 3B, Qwen 3.5 2B, Gemma 3 4B) offer richer prose if you wish to download them."
+            "- Models are downloaded on demand — nothing is auto-downloaded behind your back.\n" +
+            "- Download any model below and press 'Set as ★ Default' to use it for diplomacy chat.\n" +
+            "- LiquidAI LFM2.5 1.2B (~730 MB) is the fastest lightweight option; larger models (Llama 3.2 3B, Qwen 3.5 2B, Gemma 3 4B) offer richer prose."
         val guideLabel = guideText.toLabel(Color.LIGHT_GRAY, 13).apply { wrap = true }
         add(guideLabel).colspan(2).width(CARD_WIDTH).left().padBottom(8f).row()
         addSeparator()
@@ -566,8 +566,11 @@ internal class AiModelsTab(
             card.add(httpBtnRow).colspan(2).left().padBottom(6f).row()
         }
 
-        // Local TTS Model Pack Catalogue (Chatterbox Turbo Q4/Q8, PocketTTS Optional Mobile, Custom TTS)
+        // Local TTS Model Pack Catalogue (Chatterbox Turbo Q8/BF16, PocketTTS Optional Mobile, Custom TTS)
         card.add("Local Voice Model Packs (On-Demand Download):".toLabel(Color.GOLD, 14)).colspan(2).left().padTop(4f).row()
+        ttsStatusLabel.wrap = true
+        ttsStatusLabel.color = Color.YELLOW
+        card.add(ttsStatusLabel).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
         val selectedTtsId = TtsSettings.selectedModelId()
         for (spec in ttsModelManager.allModels()) {
             val isSel = spec.id.equals(selectedTtsId, ignoreCase = true)
@@ -611,22 +614,28 @@ internal class AiModelsTab(
                     if (isDl) disable()
                     onClick {
                         disable()
-                        setText("Downloading...")
+                        setText("Downloading 0 / ${spec.approxSizeMb} MB")
+                        ttsStatusLabel.color = Color.CYAN
+                        ttsStatusLabel.setText("Downloading ${spec.displayName}: 0 / ${spec.approxSizeMb} MB...")
                         Concurrency.run("Download TTS Pack") {
                             try {
                                 ttsModelManager.download(spec) { doneMb, totalMb ->
-                                    launchOnGLThread { setText("Downloading $doneMb / $totalMb MB") }
+                                    launchOnGLThread {
+                                        setText("$doneMb / $totalMb MB")
+                                        ttsStatusLabel.setText("Downloading ${spec.displayName}: $doneMb / $totalMb MB")
+                                    }
                                 }
                                 launchOnGLThread {
+                                    ttsStatusLabel.color = Color.LIME
                                     ttsStatusLabel.setText("Downloaded & verified: ${spec.displayName}")
                                     rebuildContent()
                                 }
                             } catch (e: Throwable) {
                                 launchOnGLThread {
                                     enable()
-                                    setText("Retry Download ($sizeStr)")
-                                    ttsStatusLabel.setText("TTS download failed: ${e.message}")
-                                    rebuildContent()
+                                    setText("Retry ($sizeStr)")
+                                    ttsStatusLabel.color = Color.SALMON
+                                    ttsStatusLabel.setText("TTS download failed (${spec.displayName}): ${e.message ?: e.javaClass.simpleName}")
                                 }
                             }
                         }
@@ -636,14 +645,34 @@ internal class AiModelsTab(
             if (isDl) {
                 packBtns.add("Verify".toTextButton().apply {
                     onClick {
-                        val ok = ttsModelManager.verifySha256(ttsModelManager.modelFile(spec), spec.expectedSha256)
-                        ttsStatusLabel.setText(if (ok) "Verified OK: ${spec.fileName}" else "Verification failed for ${spec.fileName}")
-                        rebuildContent()
+                        disable()
+                        setText("Verifying...")
+                        ttsStatusLabel.color = Color.CYAN
+                        ttsStatusLabel.setText("Verifying ${spec.fileName}...")
+                        Concurrency.run("Verify TTS Pack") {
+                            val mainFile = ttsModelManager.modelFile(spec)
+                            val compFile = ttsModelManager.companionFile(spec)
+                            val mainOk = ttsModelManager.verifySha256(mainFile, spec.expectedSha256)
+                            val compOk = compFile == null || (compFile.isFile && compFile.length() > 1024L * 1024L)
+                            val ok = mainOk && compOk
+                            val totalBytes = mainFile.length() + (compFile?.takeIf { it.isFile }?.length() ?: 0L)
+                            val sizeMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            launchOnGLThread {
+                                enable()
+                                setText(if (ok) "Verified OK" else "Verify Failed")
+                                ttsStatusLabel.color = if (ok) Color.LIME else Color.SALMON
+                                ttsStatusLabel.setText(
+                                    if (ok) "Verified OK: ${spec.displayName} ($sizeMb MB on disk)"
+                                    else "Verification failed for ${spec.fileName} (missing or corrupted)"
+                                )
+                            }
+                        }
                     }
                 })
                 packBtns.add("Delete".toTextButton().apply {
                     onClick {
                         ttsModelManager.deleteModel(spec)
+                        ttsStatusLabel.color = Color.YELLOW
                         ttsStatusLabel.setText("Deleted ${spec.fileName}")
                         rebuildContent()
                     }
@@ -694,10 +723,7 @@ internal class AiModelsTab(
                 .toLabel(Color.GRAY, 12).apply { wrap = true }
         ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
 
-        if (ttsStatusLabel.text.length > 0) {
-            ttsStatusLabel.wrap = true
-            card.add(ttsStatusLabel).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
-        }
+
 
         add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
         addSeparator()

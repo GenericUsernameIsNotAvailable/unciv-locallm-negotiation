@@ -79,47 +79,47 @@ data class TtsModelSpec(
         val CATALOG: List<TtsModelSpec> = listOf(
             TtsModelSpec(
                 id = DEFAULT_MODEL_ID,
-                displayName = "Chatterbox Turbo 350M (Q4_K_M)",
-                family = TtsModelFamily.ChatterboxTurbo,
-                fileName = "chatterbox-turbo-Q4_K_M.gguf",
-                companionFileName = "mmproj-chatterbox-turbo-F16.gguf",
-                approxSizeMb = 550,
-                recommendedRamGb = 8,
-                downloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/chatterbox-turbo-Q4_K_M.gguf",
-                companionDownloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/mmproj-chatterbox-turbo-F16.gguf",
-                supportsParalinguisticCues = true,
-                supportsZeroShotCloning = true,
-                bestFor = "Default expressive acting: natural emphasis, zero-shot voice cloning, and [sigh]/[chuckle] cues",
-                caveat = "Requires 8 GB+ RAM on mobile (Swap Mode on 8 GB, Co-Resident on 12 GB+)"
-            ),
-            TtsModelSpec(
-                id = "chatterbox-turbo-q8",
                 displayName = "Chatterbox Turbo 350M (Q8_0)",
                 family = TtsModelFamily.ChatterboxTurbo,
                 fileName = "chatterbox-turbo-Q8_0.gguf",
                 companionFileName = "mmproj-chatterbox-turbo-F16.gguf",
                 approxSizeMb = 1040,
-                recommendedRamGb = 12,
+                recommendedRamGb = 8,
                 downloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/chatterbox-turbo-Q8_0.gguf",
                 companionDownloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/mmproj-chatterbox-turbo-F16.gguf",
                 supportsParalinguisticCues = true,
                 supportsZeroShotCloning = true,
-                bestFor = "Highest vocal fidelity for Desktop and 12 GB+ flagship devices",
-                caveat = "Larger ~1.04 GB download; not recommended for mid-range phones"
+                bestFor = "Default expressive acting: natural emphasis, zero-shot voice cloning, and [sigh]/[chuckle] cues",
+                caveat = "Downloads model + audio projector (~1.04 GB total); requires 8 GB+ RAM on mobile"
+            ),
+            TtsModelSpec(
+                id = "chatterbox-turbo-bf16",
+                displayName = "Chatterbox Turbo 350M (BF16)",
+                family = TtsModelFamily.ChatterboxTurbo,
+                fileName = "chatterbox-turbo-BF16.gguf",
+                companionFileName = "mmproj-chatterbox-turbo-F16.gguf",
+                approxSizeMb = 1430,
+                recommendedRamGb = 12,
+                downloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/chatterbox-turbo-BF16.gguf",
+                companionDownloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/mmproj-chatterbox-turbo-F16.gguf",
+                supportsParalinguisticCues = true,
+                supportsZeroShotCloning = true,
+                bestFor = "Full 16-bit vocal fidelity for Desktop and 12 GB+ flagship devices",
+                caveat = "Largest ~1.43 GB download; not recommended for mid-range phones"
             ),
             TtsModelSpec(
                 id = POCKET_TTS_MODEL_ID,
-                displayName = "PocketTTS (Ultra-Light Mobile, Optional)",
+                displayName = "PocketTTS English (Q4_K, Ultra-Light Mobile)",
                 family = TtsModelFamily.PocketTts,
-                fileName = "pocket-tts-en-Q4_K_M.gguf",
-                approxSizeMb = 110,
+                fileName = "pocket-tts-english-q4_k.gguf",
+                approxSizeMb = 73,
                 recommendedRamGb = 4,
-                downloadUrl = "https://huggingface.co/kyutai/pocket-tts/resolve/main/pocket-tts-en-Q4_K_M.gguf",
+                downloadUrl = "https://huggingface.co/cstr/pocket-tts-GGUF/resolve/main/pocket-tts-english-q4_k.gguf",
                 supportsParalinguisticCues = false,
                 supportsZeroShotCloning = true,
                 isLightweightMobile = true,
                 bestFor = "Low-RAM phones (4-6 GB) that cannot run Chatterbox Turbo locally",
-                caveat = "Not default: faster & tiny (~110 MB), but less expressive vocal acting and may break immersion compared to Chatterbox/Orpheus"
+                caveat = "Single ~73 MB GGUF (CC-BY-4.0); fast on CPU but less expressive than Chatterbox/Orpheus"
             )
         )
 

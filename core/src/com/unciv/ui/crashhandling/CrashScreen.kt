@@ -180,19 +180,42 @@ class CrashScreen(val exception: Throwable) : BaseScreen() {
     private fun makeActionButtonsTable(): Table {
         val copyButton = IconTextButton("Copy", fontSize = Constants.headingFontSize)
             .onClick {
-                try {
-                    Gdx.app.clipboard.contents = fullText
+                val maxFullChars = 180_000
+                var copiedFull = false
+                if (fullText.length <= maxFullChars) {
+                    try {
+                        Gdx.app.clipboard.contents = fullText
+                        copiedFull = true
+                    } catch (ex: Throwable) {
+                        Log.debug("Full crash report copy failed; falling back to compact report", ex)
+                    }
+                }
+                if (copiedFull) {
                     copied = true
                     ToastPopup(
                         "Error report copied.",
                         this@CrashScreen
                     )
-                } catch(ex:Exception) {
-                    Log.debug("Could not copy to clipboard", ex)
-                    ToastPopup(
-                        "Could not copy to clipboard!",
-                        this@CrashScreen
-                    )
+                } else {
+                    try {
+                        val compact = if (displayedText.length > 60_000) {
+                            displayedText.take(60_000) + "\n... (truncated for clipboard)"
+                        } else {
+                            displayedText
+                        } + "\n\n[Save data omitted so the report fits mobile clipboard limits.]"
+                        Gdx.app.clipboard.contents = compact
+                        copied = true
+                        ToastPopup(
+                            "Error report copied (save data omitted for clipboard size).",
+                            this@CrashScreen
+                        )
+                    } catch (ex: Throwable) {
+                        Log.debug("Could not copy to clipboard", ex)
+                        ToastPopup(
+                            "Could not copy to clipboard!",
+                            this@CrashScreen
+                        )
+                    }
                 }
             }
         val reportButton = IconTextButton("Open Issue Tracker", ImageGetter.getImage("OtherIcons/Link"),

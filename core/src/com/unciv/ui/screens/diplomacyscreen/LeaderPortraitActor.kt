@@ -143,12 +143,14 @@ object LeaderPortraitPack {
     }
 
     /** Returns all candidate root folders searched in priority order. */
-    fun searchRoots(customRoot: File? = null): List<File> = buildList {
-        if (customRoot != null) add(customRoot)
-        add(resolvePortraitsDirectory())
-        val cwdPortraits = File("leader-portraits")
-        if (cwdPortraits.exists() && cwdPortraits.isDirectory) add(cwdPortraits)
-    }.distinctBy { it.absolutePath }
+    fun searchRoots(customRoot: File? = null): List<File> {
+        if (customRoot != null) return listOf(customRoot)
+        return buildList {
+            add(resolvePortraitsDirectory())
+            val cwdPortraits = File("leader-portraits")
+            if (cwdPortraits.exists() && cwdPortraits.isDirectory) add(cwdPortraits)
+        }.distinctBy { it.absolutePath }
+    }
 
     /** Counts how many leader folders currently have a `base.png` or `base.jpg` installed. */
     fun countInstalledPortraits(customRoot: File? = null): Int {

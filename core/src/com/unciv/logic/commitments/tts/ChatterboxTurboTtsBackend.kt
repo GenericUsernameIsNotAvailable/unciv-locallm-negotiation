@@ -186,6 +186,37 @@ class TtsModelManager(private val baseModelsDirProvider: () -> File = { Platform
         return actual.equals(expectedHex.trim(), ignoreCase = true)
     }
 
+    private fun openWithRedirects(startUrl: String, existingBytes: Long): HttpURLConnection {
+        var currentUrl = startUrl
+        repeat(6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Unciv-LLM-TTS/1.4.2")
+                if (existingBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$existingBytes-")
+                }
+            }
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 || code == 308
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("HTTP $code redirect missing Location header")
+                }
+                currentUrl = URL(URL(currentUrl), location).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many HTTP redirects downloading $startUrl")
+    }
+
     private fun downloadSingleFileWithResume(
         urlStr: String,
         destFile: File,
@@ -193,21 +224,17 @@ class TtsModelManager(private val baseModelsDirProvider: () -> File = { Platform
         expectedSha256: String,
         onProgress: (Int, Int) -> Unit
     ) {
+        destFile.parentFile?.mkdirs()
         val partFile = File(destFile.parentFile, "${destFile.name}.part")
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Unciv-LLM-TTS/1.4.0")
-            if (existingBytes > 0L) {
-                setRequestProperty("Range", "bytes=$existingBytes-")
-            }
-        }
+        val conn = openWithRedirects(urlStr, existingBytes)
         val code = conn.responseCode
         val resuming = (code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L)
         if (code != HttpURLConnection.HTTP_OK && !resuming) {
             conn.disconnect()
+            if (code == 416 && partFile.isFile) {
+                partFile.delete()
+            }
             throw IllegalStateException("HTTP $code downloading ${destFile.name}")
         }
         val contentLen = conn.contentLengthLong
@@ -219,7 +246,8 @@ class TtsModelManager(private val baseModelsDirProvider: () -> File = { Platform
         val totalMb = (totalBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
 
         var downloaded = if (resuming) existingBytes else 0L
-        var lastReportedMb = -1
+        var lastReportedMb = (downloaded / (1024L * 1024L)).toInt()
+        onProgress(lastReportedMb, totalMb)
         conn.inputStream.use { input ->
             FileOutputStream(partFile, resuming).use { output ->
                 val buf = ByteArray(65_536)
@@ -236,6 +264,7 @@ class TtsModelManager(private val baseModelsDirProvider: () -> File = { Platform
                 }
             }
         }
+        onProgress((downloaded / (1024L * 1024L)).toInt().coerceAtLeast(1), totalMb)
         conn.disconnect()
 
         if (expectedSha256.isNotBlank() && !verifySha256(partFile, expectedSha256)) {
