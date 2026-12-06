@@ -20,6 +20,9 @@ import com.unciv.ui.components.extensions.toLabel
 import com.unciv.ui.components.extensions.toTextButton
 import com.unciv.ui.components.fonts.Fonts
 import com.unciv.ui.components.input.onClick
+import com.unciv.logic.negotiation.ChatStore
+import com.unciv.logic.negotiation.LlmSettings
+import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.popups.ConfirmPopup
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -43,10 +46,6 @@ class MajorCivDiplomacyTable(private val diplomacyScreen: DiplomacyScreen) {
     
     fun getMajorCivDiplomacyTable(otherCiv: Civilization): Table {
         val otherCivDiplomacyManager = otherCiv.getDiplomacyManager(viewingCiv)!!
-
-        val diplomacyTable = Table()
-        diplomacyTable.defaults().pad(10f)
-
         val audienceEnded = viewingCiv.gameInfo.negotiation.isAudienceEndedForTurn(otherCiv, viewingCiv)
         val helloText: String
         val helloVoice: String
@@ -60,6 +59,22 @@ class MajorCivDiplomacyTable(private val diplomacyScreen: DiplomacyScreen) {
             helloText = otherCiv.nation.neutralHello
             helloVoice = "${otherCiv.civName}.neutralHello"
         }
+
+        if (!LlmSettings.loreDiplomacyUiEnabled()) {
+            return buildClassicMajorCivTable(otherCiv, otherCivDiplomacyManager, helloText, helloVoice)
+        }
+        return buildLoreMajorCivTable(otherCiv, otherCivDiplomacyManager, audienceEnded, helloText, helloVoice)
+    }
+
+    private fun buildClassicMajorCivTable(
+        otherCiv: Civilization,
+        otherCivDiplomacyManager: DiplomacyManager,
+        helloText: String,
+        helloVoice: String
+    ): Table {
+        val diplomacyTable = Table()
+        diplomacyTable.defaults().pad(10f)
+
         val leaderIntroTable = LeaderIntroTable(otherCiv, helloText)
         diplomacyTable.add(leaderIntroTable).row()
         diplomacyTable.addSeparator()
@@ -74,7 +89,6 @@ class MajorCivDiplomacyTable(private val diplomacyScreen: DiplomacyScreen) {
         if (!viewingCiv.isAtWarWith(otherCiv)) {
             diplomacyTable.add(getTradeButton(otherCiv)).row()
 
-
             if (!diplomacyManager.hasFlag(DiplomacyFlags.DeclarationOfFriendship))
                 diplomacyTable.add(getDeclareFriendshipButton(otherCiv)).row()
 
@@ -84,19 +98,14 @@ class MajorCivDiplomacyTable(private val diplomacyScreen: DiplomacyScreen) {
 
             if (diplomaticRelationshipsCanChange)
                 diplomacyTable.add(diplomacyScreen.getDeclareWarButton(diplomacyManager, otherCiv)).row()
-
         } else if (diplomaticRelationshipsCanChange) {
-            val negotiatePeaceButton =
-                getNegotiatePeaceMajorCivButton(otherCiv, otherCivDiplomacyManager)
-
-            diplomacyTable.add(negotiatePeaceButton).row()
+            diplomacyTable.add(getNegotiatePeaceMajorCivButton(otherCiv, otherCivDiplomacyManager)).row()
         }
-
 
         val demandsButton = "Demands".toTextButton()
         demandsButton.onClick {
             diplomacyScreen.rightSideTable.clear()
-            diplomacyScreen.rightSideTable.add(getDemandsTable(viewingCiv, otherCiv))
+            diplomacyScreen.rightSideTable.add(getDemandsTable(viewingCiv, otherCiv)).padTop(diplomacyScreen.portraitTopBarHeight())
         }
         diplomacyTable.add(demandsButton).row()
         if (diplomacyScreen.isNotPlayersTurn()) demandsButton.disable()
@@ -113,10 +122,182 @@ class MajorCivDiplomacyTable(private val diplomacyScreen: DiplomacyScreen) {
         val promisesTable = getPromisesTable(diplomacyManager, otherCivDiplomacyManager)
         if (promisesTable != null) diplomacyTable.add(promisesTable).row()
 
-        // Starting playback here assumes the MajorCivDiplomacyTable is shown immediately
         UncivGame.Current.musicController.playVoice(helloVoice)
-
         return diplomacyTable
+    }
+
+    private fun buildLoreMajorCivTable(
+        otherCiv: Civilization,
+        otherCivDiplomacyManager: DiplomacyManager,
+        audienceEnded: Boolean,
+        helloText: String,
+        helloVoice: String
+    ): Table {
+        val diplomacyManager = viewingCiv.getDiplomacyManager(otherCiv)!!
+        val mood = DiplomacyLoreWriter.resolveMood(otherCiv, viewingCiv, diplomacyManager)
+        val eraLabel = DiplomacyLoreWriter.eraDescriptor(otherCiv)
+        val sceneText = DiplomacyLoreWriter.describeScene(otherCiv, viewingCiv, diplomacyManager, audienceEnded)
+        val cardWidth = (diplomacyScreen.rightSideLabelWidth() - 16f).coerceIn(280f, 700f)
+
+        val root = Table().apply {
+            top()
+            pad(12f)
+            defaults().padBottom(10f).center()
+        }
+
+        // 1. Story Audience Header Card
+        val audienceCard = Table().apply {
+            background = DiplomacyBackdropBuilder.dispatchCardBackground(mood.accentColor, emphasis = true)
+            pad(14f)
+            defaults().left().pad(4f)
+        }
+        val headerTop = Table().apply { defaults().left() }
+        val portraitWidget = LeaderPortraitActor(
+            civ = otherCiv,
+            portraitSize = 86f,
+            animationsEnabled = { false }
+        ).apply {
+            setMood(
+                when (mood) {
+                    DiplomacySceneMood.WAR -> LeaderMoodState.FURIOUS
+                    DiplomacySceneMood.HOSTILE -> LeaderMoodState.STERN
+                    DiplomacySceneMood.FRIENDLY, DiplomacySceneMood.ALLIED -> LeaderMoodState.PLEASED
+                    DiplomacySceneMood.NEUTRAL -> LeaderMoodState.NEUTRAL
+                }
+            )
+        }
+        headerTop.add(portraitWidget).padRight(14f).top()
+
+        val titleCol = Table().apply { defaults().left() }
+        val nameRow = Table().apply { defaults().left() }
+        nameRow.add(otherCiv.getLeaderDisplayName().toLabel(fontSize = Constants.headingFontSize, hideIcons = true)).padRight(8f)
+        nameRow.add(ImageGetter.getNationPortrait(otherCiv.nation, 24f)).size(24f)
+        titleCol.add(nameRow).left().padBottom(3f).row()
+
+        val subtitle = "$eraLabel  |  ${mood.label}"
+        titleCol.add(subtitle.toLabel(fontColor = mood.accentColor, fontSize = 14)).left().padBottom(6f).row()
+
+        val textColWidth = (cardWidth - portraitWidget.prefWidth - 48f).coerceAtLeast(160f)
+        val sceneLabel = sceneText.toLabel(fontColor = Color.LIGHT_GRAY, fontSize = 14).apply { wrap = true }
+        titleCol.add(sceneLabel).width(textColWidth).left().row()
+        headerTop.add(titleCol).top().left().expandX().fillX()
+        audienceCard.add(headerTop).width(cardWidth - 28f).left().row()
+
+        if (helloText.isNotBlank()) {
+            audienceCard.addSeparator(mood.accentColor.cpy().apply { a = 0.45f })
+            val quoteLabel = "\"${helloText.tr()}\"".toLabel(fontColor = Color(0.98f, 0.91f, 0.72f, 1f), fontSize = 16).apply {
+                wrap = true
+            }
+            audienceCard.add(quoteLabel).width(cardWidth - 32f).left().padTop(4f).row()
+        }
+        root.add(audienceCard).width(cardWidth).row()
+
+        val diplomaticRelationshipsCanChange =
+            !viewingCiv.gameInfo.ruleset.modOptions.hasUnique(UniqueType.DiplomaticRelationshipsCannotChange)
+        val pairKey = "${otherCiv.civID}>${viewingCiv.civID}"
+        val hasPendingDeal = ChatStore.hasAnyPendingDealFor(pairKey, viewingCiv.gameInfo.turns)
+
+        // 2. Audience & Envoys Card
+        val counselCard = Table().apply {
+            background = DiplomacyBackdropBuilder.dispatchCardBackground(mood.accentColor)
+            pad(12f)
+            defaults().pad(5f).center()
+        }
+        counselCard.add("Audience & Envoys".toLabel(fontColor = Color.GOLD, fontSize = 16)).left().expandX().row()
+        val counselRow = Table().apply { defaults().pad(5f) }
+        if (otherCiv.isAI()) {
+            val talkBtn = getTalkButton(otherCiv).apply {
+                setText(if (hasPendingDeal) "Resume Audience (Pending Deal)" else "Hold Audience (Talk)")
+            }
+            counselRow.add(talkBtn)
+            if (diplomacyScreen.isPortraitLayout()) counselRow.row()
+        }
+        if (!viewingCiv.isAtWarWith(otherCiv)) {
+            counselRow.add(getTradeButton(otherCiv).apply { setText("Negotiate Trade") })
+            if (diplomacyScreen.isPortraitLayout()) counselRow.row()
+        }
+        if (otherCiv.getCapital() != null && viewingCiv.hasExplored(otherCiv.getCapital()!!.getCenterTile())) {
+            counselRow.add(diplomacyScreen.getGoToOnMapButton(otherCiv).apply { setText("View Capital") })
+        }
+        counselCard.add(counselRow).center().row()
+        root.add(counselCard).width(cardWidth).row()
+
+        // 3. Statecraft & Treaties Card
+        val statecraftCard = Table().apply {
+            background = DiplomacyBackdropBuilder.dispatchCardBackground(Color(0.50f, 0.75f, 0.90f, 1f))
+            pad(12f)
+            defaults().pad(5f).center()
+        }
+        statecraftCard.add("Statecraft & Treaties".toLabel(fontColor = Color.GOLD, fontSize = 16)).left().expandX().row()
+        val statecraftRow = Table().apply { defaults().pad(5f) }
+        if (!viewingCiv.isAtWarWith(otherCiv) && !diplomacyManager.hasFlag(DiplomacyFlags.DeclarationOfFriendship)) {
+            statecraftRow.add(getDeclareFriendshipButton(otherCiv))
+            if (diplomacyScreen.isPortraitLayout()) statecraftRow.row()
+        }
+        val demandsButton = "Issue Demands".toTextButton().apply {
+            onClick {
+                diplomacyScreen.rightSideTable.clear()
+                diplomacyScreen.rightSideTable.top()
+                diplomacyScreen.rightSideTable.add(getDemandsTable(viewingCiv, otherCiv))
+                    .padTop(diplomacyScreen.portraitTopBarHeight())
+            }
+            if (diplomacyScreen.isNotPlayersTurn()) disable()
+        }
+        statecraftRow.add(demandsButton)
+        statecraftCard.add(statecraftRow).center().row()
+
+        val promisesTable = getPromisesTable(diplomacyManager, otherCivDiplomacyManager)
+        if (promisesTable != null) {
+            statecraftCard.addSeparator()
+            statecraftCard.add(promisesTable).center().row()
+        }
+        root.add(statecraftCard).width(cardWidth).row()
+
+        // 4. Hostilities & Ultimatums Card
+        val canDenounce = !viewingCiv.isAtWarWith(otherCiv) &&
+            !diplomacyManager.hasFlag(DiplomacyFlags.Denunciation) &&
+            !diplomacyManager.hasFlag(DiplomacyFlags.DeclarationOfFriendship)
+        if (canDenounce || diplomaticRelationshipsCanChange) {
+            val warCard = Table().apply {
+                background = DiplomacyBackdropBuilder.dispatchCardBackground(DiplomacySceneMood.WAR.accentColor)
+                pad(12f)
+                defaults().pad(5f).center()
+            }
+            val warHeader = if (viewingCiv.isAtWarWith(otherCiv)) "War & Peace Terms" else "Ultimatums & Hostilities"
+            warCard.add(warHeader.toLabel(fontColor = Color.SALMON, fontSize = 16)).left().expandX().row()
+            val warRow = Table().apply { defaults().pad(5f) }
+            if (!viewingCiv.isAtWarWith(otherCiv)) {
+                if (canDenounce) {
+                    warRow.add(getDenounceButton(otherCiv, diplomacyManager))
+                    if (diplomacyScreen.isPortraitLayout()) warRow.row()
+                }
+                if (diplomaticRelationshipsCanChange) {
+                    warRow.add(diplomacyScreen.getDeclareWarButton(diplomacyManager, otherCiv))
+                }
+            } else if (diplomaticRelationshipsCanChange) {
+                warRow.add(getNegotiatePeaceMajorCivButton(otherCiv, otherCivDiplomacyManager))
+            }
+            warCard.add(warRow).center().row()
+            root.add(warCard).width(cardWidth).row()
+        }
+
+        // 5. Diplomatic Standing Ledger Card
+        val standingCard = Table().apply {
+            background = DiplomacyBackdropBuilder.dispatchCardBackground(mood.accentColor)
+            pad(12f)
+            defaults().pad(4f).center()
+        }
+        standingCard.add("Diplomatic Standing".toLabel(fontColor = Color.GOLD, fontSize = 16)).left().expandX().row()
+        if (otherCiv.isHuman()) {
+            standingCard.add(diplomacyScreen.getHumanRelationshipTable(otherCivDiplomacyManager)).row()
+        } else {
+            standingCard.add(diplomacyScreen.getRelationshipTable(otherCivDiplomacyManager)).row()
+            standingCard.add(getDiplomacyModifiersTable(otherCivDiplomacyManager)).row()
+        }
+        root.add(standingCard).width(cardWidth).row()
+
+        UncivGame.Current.musicController.playVoice(helloVoice)
+        return root
     }
 
 

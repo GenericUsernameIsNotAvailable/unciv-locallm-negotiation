@@ -116,6 +116,22 @@ tasks.register("syncLeaderPortraits") {
             File(dstDir, "index.txt").writeText(indexLines.joinToString("\n"), Charsets.UTF_8)
             logger.info("Synced ${indexLines.size} leader portraits into ${dstDir.path}")
         }
+        val scenesSrc = rootProject.file("diplomacy-scenes")
+        val scenesDst = file("assets/diplomacy-scenes")
+        if (scenesDst.exists()) {
+            scenesDst.deleteRecursively()
+        }
+        if (scenesSrc.exists() && scenesSrc.isDirectory) {
+            scenesDst.mkdirs()
+            scenesSrc.copyRecursively(scenesDst, overwrite = true)
+            val sceneIndex = scenesDst.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in setOf("png", "jpg", "jpeg") }
+                .map { it.relativeTo(scenesDst).invariantSeparatorsPath }
+                .sorted()
+                .toList()
+            File(scenesDst, "index.txt").writeText(sceneIndex.joinToString("\n"), Charsets.UTF_8)
+            logger.info("Synced ${sceneIndex.size} diplomacy scenes into ${scenesDst.path}")
+        }
     }
 }
 

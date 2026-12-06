@@ -141,6 +141,12 @@ class TtsModelManager(private val baseModelsDirProvider: () -> File = { Platform
         require(spec.downloadUrl.startsWith("https://") || spec.downloadUrl.startsWith("http://")) {
             "Invalid TTS download URL"
         }
+        if (!AndroidSystemTtsBackend.isAndroidRuntime()) {
+            try {
+                com.unciv.logic.negotiation.LlmSettings.modelManager.ensureStandaloneLlamaServerIfDesktop(requireTts = true)
+            } catch (_: Throwable) {
+            }
+        }
         downloadSingleFileWithResume(spec.downloadUrl, modelFile(spec), spec.approxSizeMb, spec.expectedSha256, onProgress)
         if (spec.companionDownloadUrl.isNotBlank() && spec.companionFileName.isNotBlank()) {
             val compFile = File(ttsModelsDir(), spec.companionFileName)
@@ -362,6 +368,9 @@ class ChatterboxTurboTtsBackend(
 
             // Bundled native llama-tts engine (Android nativeLibraryDir/libllama_tts.so or Desktop llama-tts)
             val cli = findLlamaTtsBinary()
+                ?: (if (!AndroidSystemTtsBackend.isAndroidRuntime()) {
+                    com.unciv.logic.negotiation.LlmSettings.modelManager.ensureStandaloneLlamaServerIfDesktop(requireTts = true)
+                } else null)
                 ?: throw IllegalStateException("Neither native TTS JNI nor llama-tts binary is available on this device.")
             val tempDir = resolveWritableTempDir()
             val outWav = File.createTempFile("unciv-tts-", ".wav", tempDir)
@@ -379,6 +388,9 @@ class ChatterboxTurboTtsBackend(
                         add("--tts-voice"); add(cast.kokoroVoice)
                     } else if (spec.supportsZeroShotCloning && hasCustomClip) {
                         add("--tts-speaker-file"); add(request.voiceProfile.speakerClipPath!!)
+                    }
+                    if (AndroidSystemTtsBackend.isAndroidRuntime()) {
+                        add("-ngl"); add("0")
                     }
                     add("-t"); add(threads.toString())
                     add("-p"); add(request.text)
@@ -460,8 +472,11 @@ class ChatterboxTurboTtsBackend(
             return "Download '${spec.displayName}' below first."
         }
         val cli = findLlamaTtsBinary()
+            ?: (if (!AndroidSystemTtsBackend.isAndroidRuntime()) {
+                com.unciv.logic.negotiation.LlmSettings.modelManager.ensureStandaloneLlamaServerIfDesktop(requireTts = true)
+            } else null)
         if (nativeBridgeProvider() == null && cli == null) {
-            return "Native llama-tts engine not found (Android: reinstall GitHub-built APK; Desktop: download an LLM or place llama-tts in llm-models/bin/)."
+            return "Native llama-tts engine not found (Android: reinstall GitHub-built APK; Desktop: check internet connection or place llama-tts.exe in llm-models/bin/)."
         }
         var capturedPcm: ShortArray? = null
         var capturedErr: Throwable? = null

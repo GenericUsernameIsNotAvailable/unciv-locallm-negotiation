@@ -346,14 +346,31 @@ class OnDeviceModelManager(private val modelsDirProvider: () -> File) {
         }
     }
 
-    internal fun ensureStandaloneLlamaServerIfDesktop(): File? {
-        findLlamaServerBinary()?.let { return it }
+    fun findLlamaTtsBinaryInBin(): File? {
+        val isWin = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")
+        val exeName = if (isWin) "llama-tts.exe" else "llama-tts"
+        val candidates = listOf(
+            File(binDir(), exeName),
+            File(modelsDir(), exeName)
+        )
+        for (c in candidates) {
+            if (c.isFile && c.length() > 10_000L) return c
+        }
+        return BackgroundLlmRunner.findExecutableOnPath(exeName)
+    }
+
+    internal fun ensureStandaloneLlamaServerIfDesktop(requireTts: Boolean = false): File? {
+        val hasServer = findLlamaServerBinary() != null
+        val hasTts = !requireTts || findLlamaTtsBinaryInBin() != null
+        if (hasServer && hasTts) {
+            return if (requireTts) findLlamaTtsBinaryInBin() else findLlamaServerBinary()
+        }
         try {
             downloadStandaloneLlamaServerIfDesktop()
         } catch (_: Exception) {
             return null
         }
-        return findLlamaServerBinary()
+        return if (requireTts) findLlamaTtsBinaryInBin() else findLlamaServerBinary()
     }
 
     private fun resolveLatestLlamaServerZipUrl(): String? {

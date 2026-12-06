@@ -14,6 +14,7 @@ import com.unciv.logic.civilization.diplomacy.DiplomacyFlags
 import com.unciv.logic.civilization.diplomacy.DiplomacyManager
 import com.unciv.logic.civilization.diplomacy.DiplomaticStatus
 import com.unciv.logic.civilization.diplomacy.RelationshipLevel
+import com.unciv.logic.negotiation.ChatStore
 import com.unciv.logic.negotiation.LlmSettings
 import com.unciv.logic.trade.Trade
 import com.unciv.models.translations.tr
@@ -84,17 +85,164 @@ class DiplomacyScreen(
     private val splitPane = SplitPaneCenteringLeftSide()
 
     private var activeChatCiv: Civilization? = null
+    private var currentSelectedCiv: Civilization? = selectCiv
     private var isRecreating: Boolean = false
+    private var ownedBackdropTexture: com.badlogic.gdx.graphics.Texture? = null
 
-    private fun isPortraitChat(): Boolean =
-        (activeChatCiv != null || showChat) && stage.height > stage.width
+    private val portraitNavContainer = Table().apply { top().left() }
+    private val portraitNavBar = Table().apply {
+        left()
+        defaults().pad(4f)
+    }
+    private val portraitLeadersBtn = "Leaders >".toTextButton()
+    private val portraitCurrentCivLabel = "".toLabel(Color.GOLD, 16)
+    private val portraitDrawerList = Table().apply { top().left().defaults().pad(4f).fillX() }
+    private val portraitDrawerScroll = ScrollPane(portraitDrawerList).apply {
+        setFadeScrollBars(false)
+        setScrollingDisabled(true, false)
+    }
+    private var portraitDrawerOpen: Boolean = false
+
+    internal fun isPortraitLayout(): Boolean = stage.height > stage.width
+
+    internal fun portraitTopBarHeight(): Float =
+        if (isPortraitLayout()) 58f else 0f
+
+    private fun isPortraitChat(): Boolean = isPortraitLayout()
+
+    private fun applyPortraitSplitState() {
+        if (isPortraitLayout()) {
+            leftSideScroll.isVisible = false
+            splitPane.splitAmount = 0f
+            portraitNavContainer.isVisible = true
+            refreshPortraitNavBar()
+        } else {
+            leftSideScroll.isVisible = true
+            splitPane.splitAmount = 0.2f.coerceAtLeast(leftSideScroll.prefWidth / stage.width)
+            portraitDrawerOpen = false
+            portraitNavContainer.isVisible = false
+        }
+    }
 
     private fun exitChatModeIfActive() {
         if (activeChatCiv != null) {
             activeChatCiv = null
-            leftSideScroll.isVisible = true
-            splitPane.splitAmount = 0.2f.coerceAtLeast(leftSideScroll.prefWidth / stage.width)
             com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
+        }
+        applyPortraitSplitState()
+    }
+
+    internal fun applyLoreBackdrop(otherCiv: Civilization?) {
+        val prevTex = ownedBackdropTexture
+        ownedBackdropTexture = null
+        if (!LlmSettings.loreDiplomacyUiEnabled() || otherCiv == null) {
+            rightSideTable.background = skinStrings.getUiBackground("DiplomacyScreen/RightSide", tintColor = highlightColor)
+            prevTex?.dispose()
+            return
+        }
+        val diplomacyManager = viewingCiv.getDiplomacyManager(otherCiv)
+        val mood = if (diplomacyManager != null) {
+            DiplomacyLoreWriter.resolveMood(otherCiv, viewingCiv, diplomacyManager)
+        } else {
+            DiplomacySceneMood.NEUTRAL
+        }
+        val result = DiplomacyBackdropBuilder.createForCiv(otherCiv, mood)
+        ownedBackdropTexture = result.ownedTexture
+        rightSideTable.background = result.drawable
+        prevTex?.dispose()
+    }
+
+    private fun refreshPortraitNavBar() {
+        if (!isPortraitLayout()) return
+        val curCiv = currentSelectedCiv ?: activeChatCiv
+        val leaderText = curCiv?.let {
+            val l = it.nation.leaderName.ifEmpty { it.civName }
+            "$l (${it.civName})"
+        } ?: "Select a Nation"
+        portraitCurrentCivLabel.setText(leaderText)
+        portraitLeadersBtn.setText(if (portraitDrawerOpen) "Leaders v" else "Leaders >")
+
+        portraitNavContainer.clearChildren()
+        val barBg = skinStrings.getUiBackground("General/Border", tintColor = Color(0.07f, 0.09f, 0.15f, 0.96f))
+        portraitNavBar.background = barBg
+        portraitNavBar.clearChildren()
+        portraitNavBar.add(portraitLeadersBtn).padLeft(6f).padRight(8f)
+        portraitNavBar.add(portraitCurrentCivLabel).left().expandX()
+        // Reserve space on the right for the floating close button (X)
+        portraitNavBar.add().width(closeButtonSize + closeButtonPad * 2f)
+
+        val navWidth = stage.width.coerceAtLeast(300f)
+        portraitNavContainer.add(portraitNavBar).width(navWidth).height(54f).left().row()
+
+        if (portraitDrawerOpen) {
+            rebuildPortraitDrawerList(navWidth)
+            val drawerBg = skinStrings.getUiBackground("General/Border", tintColor = Color(0.06f, 0.08f, 0.14f, 0.97f))
+            val drawerWrapper = Table().apply {
+                background = drawerBg
+                pad(6f)
+                add(portraitDrawerScroll).width((navWidth - 16f).coerceAtLeast(240f))
+                    .height((stage.height * 0.42f).coerceIn(180f, 380f))
+            }
+            portraitNavContainer.add(drawerWrapper).width(navWidth).left().row()
+        }
+        portraitNavContainer.pack()
+        portraitNavContainer.setPosition(0f, stage.height, Align.topLeft)
+        portraitNavContainer.toFront()
+        closeButton.toFront()
+    }
+
+    private fun rebuildPortraitDrawerList(navWidth: Float) {
+        portraitDrawerList.clearChildren()
+        val currentTurn = viewingCiv.gameInfo.turns
+        val selectedId = (activeChatCiv ?: currentSelectedCiv)?.civID
+        val rowWidth = (navWidth - 36f).coerceAtLeast(220f)
+        for (civ in viewingCiv.diplomacyFunctions.getKnownCivsSorted()) {
+            val leader = civ.nation.leaderName.ifEmpty { civ.civName }
+            val pairKey = "${civ.civID}>${viewingCiv.civID}"
+            val hasDeal = ChatStore.hasAnyPendingDealFor(pairKey, currentTurn)
+            val isWar = civ.isAtWarWith(viewingCiv)
+            val isCurrent = civ.civID == selectedId
+            val tags = buildString {
+                if (isWar) append(" [War]")
+                if (hasDeal) append(" [Deal]")
+                if (civ.isCityState) append(" [City-State]")
+            }
+            val labelText = if (isCurrent) "* $leader (${civ.civName})$tags" else "$leader (${civ.civName})$tags"
+
+            val rowTable = Table().apply {
+                val tint = when {
+                    isCurrent -> Color(0.18f, 0.24f, 0.36f, 0.95f)
+                    isWar -> Color(0.24f, 0.10f, 0.10f, 0.92f)
+                    hasDeal -> Color(0.20f, 0.18f, 0.09f, 0.94f)
+                    else -> Color(0.10f, 0.13f, 0.20f, 0.90f)
+                }
+                background = skinStrings.getUiBackground("General/Border", tintColor = tint)
+                pad(6f)
+                left()
+                add(ImageGetter.getNationPortrait(civ.nation, 34f)).size(34f).padRight(10f)
+                val lbl = labelText.toLabel(
+                    fontColor = when {
+                        hasDeal -> Color.GOLD
+                        isWar -> Color.SALMON
+                        else -> Color.WHITE
+                    },
+                    fontSize = 16,
+                    hideIcons = true
+                ).apply { wrap = true }
+                add(lbl).width((rowWidth - 60f).coerceAtLeast(150f)).left()
+                onClick {
+                    portraitDrawerOpen = false
+                    val stayInChat = activeChatCiv != null && civ.isMajorCiv && civ.isAI()
+                    updateLeftSideTable(civ)
+                    if (stayInChat) {
+                        setChat(civ)
+                    } else {
+                        updateRightSide(civ)
+                    }
+                    refreshPortraitNavBar()
+                }
+            }
+            portraitDrawerList.add(rowTable).width(rowWidth).left().row()
         }
     }
 
@@ -116,17 +264,26 @@ class DiplomacyScreen(
         splitPane.setFillParent(true)
         stage.addActor(splitPane)
 
+        portraitLeadersBtn.onClick {
+            portraitDrawerOpen = !portraitDrawerOpen
+            refreshPortraitNavBar()
+        }
+        stage.addActor(portraitNavContainer)
+
         positionCloseButton()
         stage.addActor(closeButton) // This must come after the split pane so it will be above, that the button will be clickable
+        applyPortraitSplitState()
 
-        if (selectCiv != null) {
-            if (showTrade) {
-                val tradeTable = setTrade(selectCiv)
+        val initialCiv = selectCiv ?: if (isPortraitLayout()) viewingCiv.diplomacyFunctions.getKnownCivsSorted().firstOrNull() else null
+        if (initialCiv != null) {
+            if (showTrade && selectCiv != null) {
+                val tradeTable = setTrade(initialCiv)
                 if (selectTrade != null)
                     tradeTable.tradeView.setStagedTrade(selectTrade)
                 tradeTable.offerColumnsTable.update()
-            } else
-                updateRightSide(selectCiv)
+            } else {
+                updateRightSide(initialCiv)
+            }
         }
 
         globalShortcuts.add(KeyboardBinding.Civilopedia) { openCivilopedia() }
@@ -239,38 +396,47 @@ class DiplomacyScreen(
     }
 
     internal fun updateRightSide(otherCiv: Civilization) {
+        currentSelectedCiv = otherCiv
         exitChatModeIfActive()
+        applyLoreBackdrop(otherCiv)
         rightSideTable.clear()
+        rightSideTable.top()
         UncivGame.Current.musicController.chooseTrack(otherCiv.civName,
-            MusicMood.peaceOrWar(viewingCiv.isAtWarWith(otherCiv)),MusicTrackChooserFlags.setSelectNation)
-        rightSideTable.add(ScrollPane(
+            MusicMood.peaceOrWar(viewingCiv.isAtWarWith(otherCiv)), MusicTrackChooserFlags.setSelectNation)
+        val topPad = portraitTopBarHeight()
+        val contentScroll = ScrollPane(
             if (otherCiv.isCityState) CityStateDiplomacyTable(this).getCityStateDiplomacyTable(otherCiv)
             else MajorCivDiplomacyTable(this).getMajorCivDiplomacyTable(otherCiv)
-        )).height(stage.height)
+        )
+        rightSideTable.add(contentScroll).padTop(topPad).height((stage.height - topPad).coerceAtLeast(200f)).growX()
+        refreshPortraitNavBar()
     }
 
     //region Major Civ Diplomacy
 
     /** Opens a text conversation with an AI leader, see [ChatTable]. */
     internal fun setChat(otherCiv: Civilization): ChatTable {
+        currentSelectedCiv = otherCiv
         activeChatCiv = otherCiv
-        if (stage.height > stage.width) {
-            leftSideScroll.isVisible = false
-            splitPane.splitAmount = 0f
-        } else {
-            leftSideScroll.isVisible = true
-        }
+        applyPortraitSplitState()
+        applyLoreBackdrop(otherCiv)
         rightSideTable.clear()
+        rightSideTable.top()
         val chatTable = ChatTable(this, otherCiv)
-        rightSideTable.add(chatTable).grow()
+        rightSideTable.add(chatTable).padTop(portraitTopBarHeight()).grow()
+        refreshPortraitNavBar()
         return chatTable
     }
 
     internal fun setTrade(otherCiv: Civilization): TradeTable {
+        currentSelectedCiv = otherCiv
         exitChatModeIfActive()
+        applyLoreBackdrop(otherCiv)
         rightSideTable.clear()
+        rightSideTable.top()
         val tradeTable = TradeTable(viewingCivView, viewingCivView.gameView.getForeignCivView(otherCiv), this)
-        rightSideTable.add(tradeTable)
+        rightSideTable.add(tradeTable).padTop(portraitTopBarHeight()).grow()
+        refreshPortraitNavBar()
         return tradeTable
     }
 
@@ -461,9 +627,12 @@ class DiplomacyScreen(
     override fun resize(width: Int, height: Int) {
         super.resize(width, height)
         positionCloseButton()
+        applyPortraitSplitState()
     }
 
     override fun dispose() {
+        ownedBackdropTexture?.dispose()
+        ownedBackdropTexture = null
         if (!isRecreating) {
             com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
         }
@@ -472,8 +641,8 @@ class DiplomacyScreen(
 
     override fun recreate(): BaseScreen {
         isRecreating = true
-        val chatCiv = activeChatCiv
-        val targetView = if (chatCiv != null) viewingCivView.gameView.getForeignCivView(chatCiv) else selectCivView
-        return DiplomacyScreen(viewingCivView, targetView, selectTrade, showTrade, showChat = chatCiv != null)
+        val targetCiv = activeChatCiv ?: currentSelectedCiv
+        val targetView = if (targetCiv != null) viewingCivView.gameView.getForeignCivView(targetCiv) else selectCivView
+        return DiplomacyScreen(viewingCivView, targetView, selectTrade, showTrade, showChat = activeChatCiv != null)
     }
 }

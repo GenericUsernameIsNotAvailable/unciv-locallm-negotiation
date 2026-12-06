@@ -112,6 +112,7 @@ internal class ChatTable(
     private val input = UncivTextField("Tap a chip for instant reply, edit it, or type freely")
     private val sendButton = "Send".toTextButton()
     private val bottomRow = Table().apply { defaults().pad(5f) }
+    private val pairKey: String = "${aiCiv.civID}>${humanCiv.civID}"
 
     private val portraitCell: Cell<LeaderPortraitActor>
     private val scrollPaneCell: Cell<ScrollPane>
@@ -184,10 +185,21 @@ internal class ChatTable(
         for (outboxLine in negotiation.drainOutboxLinesFor(aiCiv, humanCiv)) {
             session.addLeaderInitiative(outboxLine)
         }
-        val pairKey = "${aiCiv.civID}>${humanCiv.civID}"
-        ChatStore.pendingProactiveDealFor(pairKey, humanCiv.gameInfo.turns)?.let { proactive ->
-            pendingDeal = proactive
+        val currentTurn = humanCiv.gameInfo.turns
+        ChatStore.pendingProactiveDealFor(pairKey, currentTurn)?.let { proactive ->
+            setPendingDealState(proactive)
             ChatStore.setPendingProactiveDeal(pairKey, null)
+        }
+        if (pendingDeal == null) {
+            ChatStore.activePendingDealFor(pairKey, currentTurn)?.let { restored ->
+                pendingDeal = restored
+            }
+        }
+        if (pendingDeal == null && pendingClassicTrade == null) {
+            ChatStore.activePendingClassicTradeFor(pairKey, currentTurn)?.let { (trade, accepted) ->
+                pendingClassicTrade = trade
+                pendingClassicAccepted = accepted
+            }
         }
         if (negotiation.isAudienceEndedForTurn(aiCiv, humanCiv)) {
             lockAudienceForTurn()
@@ -299,6 +311,25 @@ internal class ChatTable(
         }
     }
 
+    private fun setPendingDealState(draft: DealDraft?) {
+        pendingDeal = draft
+        ChatStore.setActivePendingDeal(pairKey, draft, humanCiv.gameInfo.turns)
+        if (draft != null) {
+            pendingClassicTrade = null
+            ChatStore.setActivePendingClassicTrade(pairKey, null, false, humanCiv.gameInfo.turns)
+        }
+    }
+
+    private fun setPendingClassicTradeState(trade: Trade?, accepted: Boolean = false) {
+        pendingClassicTrade = trade
+        pendingClassicAccepted = accepted
+        ChatStore.setActivePendingClassicTrade(pairKey, trade, accepted, humanCiv.gameInfo.turns)
+        if (trade != null) {
+            pendingDeal = null
+            ChatStore.setActivePendingDeal(pairKey, null, humanCiv.gameInfo.turns)
+        }
+    }
+
     private fun rebuildHeaderTextCol(keyboardOpen: Boolean) {
         val portraitAllowance = if (keyboardOpen) 0f else (portraitActor.prefWidth + 14f)
         val textColWidth = (chatWidth - portraitAllowance).coerceAtLeast(180f)
@@ -337,9 +368,13 @@ internal class ChatTable(
         val keyboardInset = visibleArea.y.coerceAtLeast(0f)
         val topInset = (stageHeight - (visibleArea.y + visibleArea.height)).coerceAtLeast(0f)
         val keyboardOpen = keyboardInset > KEYBOARD_OPEN_THRESHOLD
+        val portraitBarAllowance = diplomacyScreen.portraitTopBarHeight()
 
+        // Pin ChatTable to top of rightSideTable so the soft keyboard never covers the input row in portrait mode
+        top()
+        diplomacyScreen.rightSideTable.top()
         padTop(topInset + if (keyboardOpen) 4f else DEFAULT_PAD)
-        padBottom(keyboardInset + if (keyboardOpen) 6f else DEFAULT_PAD)
+        padBottom(keyboardInset + if (keyboardOpen) 8f else DEFAULT_PAD)
 
         portraitActor.isVisible = !keyboardOpen
         if (keyboardOpen) {
@@ -364,20 +399,18 @@ internal class ChatTable(
         }
 
         val hasCard = pendingDeal != null || pendingClassicTrade != null
-        val visibleHeight = visibleArea.height.takeIf { it > 0f } ?: stageHeight
+        // visibleHeight already excludes topInset and keyboardInset; do not subtract them a second time
+        val visibleHeight = visibleArea.height.takeIf { it > 0f } ?: (stageHeight - topInset - keyboardInset)
         headerRow.invalidateHierarchy()
         headerRow.pack()
         bottomRow.invalidateHierarchy()
         bottomRow.pack()
-        val measuredHeader = headerRow.prefHeight.coerceAtLeast(if (keyboardOpen) 36f else 110f)
-        val measuredInput = input.prefHeight.coerceAtLeast(36f)
+        val measuredHeader = headerRow.prefHeight.coerceAtLeast(if (keyboardOpen) 34f else 110f)
+        val measuredInput = input.prefHeight.coerceAtLeast(38f)
         val measuredBottom = if (keyboardOpen) 0f else bottomRow.prefHeight.coerceAtLeast(42f)
         val measuredQuick = if (keyboardOpen) 0f else QUICK_PROMPTS_HEIGHT
-        val verticalChromePad = topInset + keyboardInset + (if (keyboardOpen) 28f else 56f)
-        val measuredChrome = measuredHeader + measuredInput + measuredBottom + measuredQuick + verticalChromePad
-        val chromeHeight = measuredChrome.coerceAtLeast(
-            if (keyboardOpen) KEYBOARD_OPEN_CHROME_HEIGHT else NORMAL_CHROME_HEIGHT
-        )
+        val innerPad = if (keyboardOpen) 26f else 44f
+        val chromeHeight = measuredHeader + measuredInput + measuredBottom + measuredQuick + portraitBarAllowance + innerPad
         val cardHeight = if (hasCard) DEAL_CARD_ESTIMATED_HEIGHT else 0f
         val availableForScroll = (visibleHeight - chromeHeight - cardHeight)
             .coerceAtLeast(MIN_SCROLL_HEIGHT)
@@ -393,8 +426,8 @@ internal class ChatTable(
         input.isDisabled = true
         input.messageText = "Audience ended by $leaderName until next turn."
         sendButton.disable()
-        pendingDeal = null
-        pendingClassicTrade = null
+        setPendingDealState(null)
+        setPendingClassicTradeState(null)
     }
 
     private fun send() {
@@ -403,8 +436,8 @@ internal class ChatTable(
         val matchedChip = lastSelectedChip?.takeIf { it.template.equals(text, ignoreCase = true) }
         lastSelectedChip = null
         input.text = ""
-        pendingDeal = null
-        pendingClassicTrade = null
+        setPendingDealState(null)
+        setPendingClassicTradeState(null)
         activePonderingPrefix = null
         latestTurnNotices.clear()
         ttsPlayer.beginNewTurn()
@@ -558,12 +591,9 @@ internal class ChatTable(
             val classicCanConfirm = prepared?.classicTrade is ClassicTradeAssessment.Accepted ||
                 prepared?.classicTrade is ClassicTradeAssessment.Counteroffered
             if (acceptedDraft != null) {
-                pendingDeal = acceptedDraft
-                pendingClassicTrade = null
+                setPendingDealState(acceptedDraft)
             } else if (classicTrade != null) {
-                pendingClassicTrade = classicTrade
-                pendingClassicAccepted = classicCanConfirm
-                pendingDeal = null
+                setPendingClassicTradeState(classicTrade, classicCanConfirm)
             }
         }
 
@@ -625,7 +655,7 @@ internal class ChatTable(
         val confirmBtn = "Confirm Deal".toTextButton().apply {
             onClick {
                 val ok = negotiation.confirmChatDeal(draft)
-                pendingDeal = null
+                setPendingDealState(null)
                 latestTurnNotices.clear()
                 latestTurnNotices += (if (ok) "Deal confirmed and now active." else "The deal has expired or could not be activated.") to Color.GOLD
                 refresh()
@@ -633,7 +663,7 @@ internal class ChatTable(
         }
         val refuseBtn = "Refuse".toTextButton().apply {
             onClick {
-                pendingDeal = null
+                setPendingDealState(null)
                 negotiation.refuseChatDeal(aiCiv, humanCiv)
                 latestTurnNotices.clear()
                 latestTurnNotices += "Proposal refused." to Color.GOLD
@@ -642,7 +672,7 @@ internal class ChatTable(
         }
         val cancelBtn = "Dismiss".toTextButton().apply {
             onClick {
-                pendingDeal = null
+                setPendingDealState(null)
                 refresh()
             }
         }
@@ -665,7 +695,7 @@ internal class ChatTable(
             val confirmBtn = "Confirm Trade".toTextButton().apply {
                 onClick {
                     val ok = negotiation.executeAcceptedTrade(aiCiv, humanCiv, trade)
-                    pendingClassicTrade = null
+                    setPendingClassicTradeState(null)
                     latestTurnNotices.clear()
                     latestTurnNotices += (if (ok) "Trade completed." else "The trade is no longer valid.") to Color.GOLD
                     diplomacyScreen.updateLeftSideTable(aiCiv)
@@ -684,7 +714,7 @@ internal class ChatTable(
         }
         val cancelBtn = "Cancel".toTextButton().apply {
             onClick {
-                pendingClassicTrade = null
+                setPendingClassicTradeState(null)
                 refresh()
             }
         }

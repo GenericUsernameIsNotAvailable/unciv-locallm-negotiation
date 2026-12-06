@@ -76,7 +76,11 @@ object TtsSafetyGuard {
         cpuCores: Int,
         isDesktop: Boolean
     ): Int {
-        val safeMax = if (isDesktop) (cpuCores - 1).coerceIn(2, 8) else (cpuCores / 2).coerceIn(2, 4)
+        val safeMax = when {
+            isDesktop -> (cpuCores - 1).coerceIn(2, 8)
+            cpuCores >= 8 -> (cpuCores - 2).coerceIn(4, 6)
+            else -> (cpuCores / 2).coerceIn(2, 4)
+        }
         return if (configuredDecodeThreads > 0) {
             configuredDecodeThreads.coerceIn(1, safeMax)
         } else {

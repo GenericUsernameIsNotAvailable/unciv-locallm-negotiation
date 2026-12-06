@@ -414,12 +414,16 @@ object LlmSettings {
     private const val KEY_DECODE_THREADS = "decodeThreads"
     private const val KEY_IDLE_UNLOAD_SEC = "idleUnloadDelaySeconds"
     private const val KEY_ANIMATED_PORTRAITS = "animatedPortraits"
+    private const val KEY_LORE_DIPLOMACY_UI = "loreDiplomacyUi"
+    private const val KEY_CUSTOM_LEADER_ARTWORK = "customLeaderArtwork"
 
     const val DEFAULT_TEMPERATURE = 0.70f
     const val DEFAULT_CONTEXT_WINDOW = 2048
     const val DEFAULT_DECODE_THREADS = 0
     const val DEFAULT_IDLE_UNLOAD_SEC = 15
     const val DEFAULT_ANIMATED_PORTRAITS = true
+    const val DEFAULT_LORE_DIPLOMACY_UI = true
+    const val DEFAULT_CUSTOM_LEADER_ARTWORK = true
 
     val ALLOWED_CONTEXT_WINDOWS = listOf(1024, 2048, 4096)
     val ALLOWED_DECODE_THREADS = listOf(0, 2, 4, 6, 8)
@@ -445,6 +449,8 @@ object LlmSettings {
     @Volatile var decodeThreadsOverride: Int? = null
     @Volatile var idleUnloadSecondsOverride: Int? = null
     @Volatile var animatedPortraitsOverride: Boolean? = null
+    @Volatile var loreDiplomacyUiOverride: Boolean? = null
+    @Volatile var customLeaderArtworkOverride: Boolean? = null
 
     /** Set from the console or the in-game Model popup so mobile/iPad devices can point to a PC on Wi-Fi. */
     @Volatile var urlOverride: String? = null
@@ -522,6 +528,16 @@ object LlmSettings {
                 if (animatedPortraitsOverride == null) {
                     props.getProperty(KEY_ANIMATED_PORTRAITS)?.trim()?.lowercase()?.let {
                         if (it == "true" || it == "false") animatedPortraitsOverride = (it == "true")
+                    }
+                }
+                if (loreDiplomacyUiOverride == null) {
+                    props.getProperty(KEY_LORE_DIPLOMACY_UI)?.trim()?.lowercase()?.let {
+                        if (it == "true" || it == "false") loreDiplomacyUiOverride = (it == "true")
+                    }
+                }
+                if (customLeaderArtworkOverride == null) {
+                    props.getProperty(KEY_CUSTOM_LEADER_ARTWORK)?.trim()?.lowercase()?.let {
+                        if (it == "true" || it == "false") customLeaderArtworkOverride = (it == "true")
                     }
                 }
             } catch (_: Throwable) {
@@ -687,6 +703,26 @@ object LlmSettings {
         persistProperty(KEY_ANIMATED_PORTRAITS, enabled.toString())
     }
 
+    fun loreDiplomacyUiEnabled(): Boolean {
+        ensurePersistedSettingsLoaded()
+        return loreDiplomacyUiOverride ?: DEFAULT_LORE_DIPLOMACY_UI
+    }
+
+    fun setLoreDiplomacyUiEnabled(enabled: Boolean) {
+        loreDiplomacyUiOverride = enabled
+        persistProperty(KEY_LORE_DIPLOMACY_UI, enabled.toString())
+    }
+
+    fun customLeaderArtworkEnabled(): Boolean {
+        ensurePersistedSettingsLoaded()
+        return customLeaderArtworkOverride ?: DEFAULT_CUSTOM_LEADER_ARTWORK
+    }
+
+    fun setCustomLeaderArtworkEnabled(enabled: Boolean) {
+        customLeaderArtworkOverride = enabled
+        persistProperty(KEY_CUSTOM_LEADER_ARTWORK, enabled.toString())
+    }
+
     /** Restores all 5 LLM tuning parameters (and animated portraits) to their recommended defaults. */
     fun resetTuningToDefaults() {
         val needsReload = contextWindow() != DEFAULT_CONTEXT_WINDOW || decodeThreads() != DEFAULT_DECODE_THREADS
@@ -696,6 +732,8 @@ object LlmSettings {
         decodeThreadsOverride = DEFAULT_DECODE_THREADS
         idleUnloadSecondsOverride = DEFAULT_IDLE_UNLOAD_SEC
         animatedPortraitsOverride = DEFAULT_ANIMATED_PORTRAITS
+        loreDiplomacyUiOverride = DEFAULT_LORE_DIPLOMACY_UI
+        customLeaderArtworkOverride = DEFAULT_CUSTOM_LEADER_ARTWORK
         try {
             val dir = PlatformLlm.resolveModelsDirectory()
             if (!dir.exists()) dir.mkdirs()
@@ -710,6 +748,8 @@ object LlmSettings {
             props.setProperty(KEY_DECODE_THREADS, DEFAULT_DECODE_THREADS.toString())
             props.setProperty(KEY_IDLE_UNLOAD_SEC, DEFAULT_IDLE_UNLOAD_SEC.toString())
             props.setProperty(KEY_ANIMATED_PORTRAITS, DEFAULT_ANIMATED_PORTRAITS.toString())
+            props.setProperty(KEY_LORE_DIPLOMACY_UI, DEFAULT_LORE_DIPLOMACY_UI.toString())
+            props.setProperty(KEY_CUSTOM_LEADER_ARTWORK, DEFAULT_CUSTOM_LEADER_ARTWORK.toString())
             file.outputStream().use { props.store(it, "Unciv-LLM persistent model preferences") }
             loadedSettingsDir = dir.absolutePath
         } catch (_: Throwable) {
@@ -726,6 +766,8 @@ object LlmSettings {
         decodeThreadsOverride = null
         idleUnloadSecondsOverride = null
         animatedPortraitsOverride = null
+        loreDiplomacyUiOverride = null
+        customLeaderArtworkOverride = null
     }
 
     fun current(): LlmEndpoint {
@@ -910,6 +952,11 @@ object LlmSettings {
  * here, per running game, instead of in the NegotiationSystem. Not saved: they are lost when the game is closed.
  */
 internal data class TurnScopedDeal(val draft: DealDraft, val createdTurn: Int)
+internal data class TurnScopedClassicTrade(
+    val trade: com.unciv.logic.trade.Trade,
+    val accepted: Boolean,
+    val createdTurn: Int
+)
 
 internal object ChatStore {
     private var gameId = ""
@@ -918,6 +965,8 @@ internal object ChatStore {
     private val trackers = HashMap<String, ManipulationTracker>()
     private val lastTradeDrafts = HashMap<String, ClassicTradeDraft>()
     private val pendingProactiveDeals = HashMap<String, TurnScopedDeal>()
+    private val activePendingDeals = HashMap<String, TurnScopedDeal>()
+    private val activePendingClassicTrades = HashMap<String, TurnScopedClassicTrade>()
     private val lastProactiveTurns = HashMap<String, Int>()
     private val chronicles = HashMap<String, MutableList<String>>()
     private val persuasionBonuses = HashMap<String, Pair<Int, Float>>()
@@ -934,6 +983,8 @@ internal object ChatStore {
             trackers.clear()
             lastTradeDrafts.clear()
             pendingProactiveDeals.clear()
+            activePendingDeals.clear()
+            activePendingClassicTrades.clear()
             lastProactiveTurns.clear()
             chronicles.clear()
             persuasionBonuses.clear()
@@ -996,11 +1047,58 @@ internal object ChatStore {
         else pendingProactiveDeals[key] = TurnScopedDeal(draft, turn)
     }
 
+    @Synchronized
+    fun activePendingDealFor(key: String, currentTurn: Int): DealDraft? {
+        val scoped = activePendingDeals[key] ?: return null
+        if (scoped.createdTurn < currentTurn) {
+            activePendingDeals.remove(key)
+            return null
+        }
+        return scoped.draft
+    }
+
+    @Synchronized
+    fun setActivePendingDeal(key: String, draft: DealDraft?, turn: Int) {
+        if (draft == null) activePendingDeals.remove(key)
+        else activePendingDeals[key] = TurnScopedDeal(draft, turn)
+    }
+
+    @Synchronized
+    fun activePendingClassicTradeFor(key: String, currentTurn: Int): Pair<com.unciv.logic.trade.Trade, Boolean>? {
+        val scoped = activePendingClassicTrades[key] ?: return null
+        if (scoped.createdTurn < currentTurn) {
+            activePendingClassicTrades.remove(key)
+            return null
+        }
+        return scoped.trade to scoped.accepted
+    }
+
+    @Synchronized
+    fun setActivePendingClassicTrade(
+        key: String,
+        trade: com.unciv.logic.trade.Trade?,
+        accepted: Boolean,
+        turn: Int
+    ) {
+        if (trade == null) activePendingClassicTrades.remove(key)
+        else activePendingClassicTrades[key] = TurnScopedClassicTrade(trade, accepted, turn)
+    }
+
+    @Synchronized
+    fun hasAnyPendingDealFor(key: String, currentTurn: Int): Boolean =
+        activePendingDealFor(key, currentTurn) != null ||
+            activePendingClassicTradeFor(key, currentTurn) != null ||
+            pendingProactiveDealFor(key, currentTurn) != null
+
     /** Clears all unconfirmed proactive deals and stale trade drafts from earlier turns so expired cards never linger in chat. */
     @Synchronized
     fun clearExpiredOnNewTurn(currentTurn: Int) {
         val expiredKeys = pendingProactiveDeals.entries.filter { it.value.createdTurn < currentTurn }.map { it.key }
         for (k in expiredKeys) pendingProactiveDeals.remove(k)
+        val expiredActiveDeals = activePendingDeals.entries.filter { it.value.createdTurn < currentTurn }.map { it.key }
+        for (k in expiredActiveDeals) activePendingDeals.remove(k)
+        val expiredClassicTrades = activePendingClassicTrades.entries.filter { it.value.createdTurn < currentTurn }.map { it.key }
+        for (k in expiredClassicTrades) activePendingClassicTrades.remove(k)
         lastTradeDrafts.clear()
         val stalePersuasion = persuasionBonuses.entries.filter { it.value.first < currentTurn }.map { it.key }
         for (k in stalePersuasion) persuasionBonuses.remove(k)

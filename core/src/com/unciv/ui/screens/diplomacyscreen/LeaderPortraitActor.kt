@@ -454,9 +454,10 @@ internal class LeaderPortraitActor(
     private val fallbackEmblem: Actor?
 
     init {
-        val loadedFromDisk = tryLoadFromDisk()
-        val loadedFromInternal = if (!loadedFromDisk) tryLoadFromInternalAssets() else false
-        val loadedFromAtlas = if (!loadedFromDisk && !loadedFromInternal) tryLoadFromAtlas() else false
+        val allowCustomArt = com.unciv.logic.negotiation.LlmSettings.customLeaderArtworkEnabled()
+        val loadedFromDisk = if (allowCustomArt) tryLoadFromDisk() else false
+        val loadedFromInternal = if (allowCustomArt && !loadedFromDisk) tryLoadFromInternalAssets() else false
+        val loadedFromAtlas = if (allowCustomArt && !loadedFromDisk && !loadedFromInternal) tryLoadFromAtlas() else false
         hasFacePortrait = loadedFromDisk || loadedFromInternal || loadedFromAtlas
         hasExplicitMouthLayers = mouthLayers.isNotEmpty()
         hasExplicitBlinkLayer = eyesBlinkLayer != null

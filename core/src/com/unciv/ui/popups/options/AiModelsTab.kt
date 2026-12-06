@@ -92,6 +92,7 @@ internal class AiModelsTab(
             }
         }
 
+        addVisualStyleSection()
         addTuningSection()
         addTtsSection()
 
@@ -243,6 +244,44 @@ internal class AiModelsTab(
             actionsRow.add(deleteBtn).left()
         }
         card.add(actionsRow).colspan(2).left().padTop(4f).row()
+
+        add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
+        addSeparator()
+    }
+
+    private fun addVisualStyleSection() {
+        addHeader("Diplomacy UI & Artwork Style")
+        val card = Table(BaseScreen.skin).apply {
+            background = BaseScreen.skinStrings.getUiBackground("General/Border", tintColor = Color(0.11f, 0.14f, 0.21f, 0.92f))
+            pad(10f)
+            defaults().left().pad(3f)
+        }
+
+        val loreOn = LlmSettings.loreDiplomacyUiEnabled()
+        val loreBtn = (if (loreOn) "Lore Diplomacy UI & Atmosphere: ON" else "Lore Diplomacy UI & Atmosphere: OFF (Classic Unciv)").toTextButton().apply {
+            onClick {
+                LlmSettings.setLoreDiplomacyUiEnabled(!loreOn)
+                rebuildContent()
+            }
+        }
+        card.add(loreBtn).colspan(2).left().row()
+        card.add(
+            "Frames Diplomacy with nation-themed atmospheric lighting, dynamic era/war scene narration, and grouped diplomatic dispatches. Turn OFF to keep classic Unciv menus while keeping LLM Talk."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(6f).row()
+
+        val artOn = LlmSettings.customLeaderArtworkEnabled()
+        val artBtn = (if (artOn) "Custom Pixel Leader Portraits & Scenes: ON" else "Custom Pixel Leader Portraits & Scenes: OFF (Nation Emblems)").toTextButton().apply {
+            onClick {
+                LlmSettings.setCustomLeaderArtworkEnabled(!artOn)
+                rebuildContent()
+            }
+        }
+        card.add(artBtn).colspan(2).left().row()
+        card.add(
+            "Displays the 64x64 pixel-art leader portraits and any optional diplomacy-scenes/ backdrops. Turn OFF to use Unciv's built-in Nation Emblems."
+                .toLabel(Color.LIGHT_GRAY, 12).apply { wrap = true }
+        ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
 
         add(card).colspan(2).width(CARD_WIDTH).left().padBottom(4f).row()
         addSeparator()
@@ -564,7 +603,7 @@ internal class AiModelsTab(
             val localNotice = if (engineReady) {
                 "On-device neural TTS engine (llama-tts) is bundled and ready. Download Kokoro 82M (lightweight, 28 built-in leader voices) or Chatterbox/Qwen3-TTS (heavyweight) below, then tap Test Local Voice."
             } else {
-                "On-device llama-tts binary not found yet (Android: install the GitHub-built APK; Desktop: download an LLM model to auto-fetch llama-tts)."
+                "On-device llama-tts binary not found yet (Android: install the GitHub-built APK; Desktop: tap Test Local Voice or download a voice pack below to auto-fetch llama-tts)."
             }
             card.add(localNotice.toLabel(if (engineReady) Color.LIME else Color.GOLD, 12).apply { wrap = true })
                 .colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()

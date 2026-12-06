@@ -79,6 +79,8 @@ class TtsAudioPlayer(
     ) {
         if (!canSpeakNow()) return
         val rec = PlatformHardwareProfile.currentRecommendation()
+        // Process-based local llama-tts reloads weights per invocation; wait for full reply so LLM & TTS never fight for CPU cores
+        if (activeEngine() === localBackend && !JniTtsBridge.isNativeLibraryAvailable) return
         if (!rec.allowSentencePipelining && TtsSettings.backend() == TtsBackendType.LocalChatterbox) return
 
         if (fullPartial.length <= streamedCursor) return
@@ -174,8 +176,16 @@ class TtsAudioPlayer(
         val usingDeviceVoice = activeEngine() === deviceSystemBackend
         val supportsCues = !usingDeviceVoice &&
             (TtsSettings.backend() == TtsBackendType.HttpServer || spec.supportsParalinguisticCues)
-        val chunks = TtsTextSanitiser.chunkForSynthesis(rawText, keepParalinguisticCues = supportsCues)
-        if (chunks.isEmpty()) return
+        val isProcessLocalTts = activeEngine() === localBackend && !JniTtsBridge.isNativeLibraryAvailable
+        val rawChunks = TtsTextSanitiser.chunkForSynthesis(rawText, keepParalinguisticCues = supportsCues)
+        if (rawChunks.isEmpty()) return
+        // Combine into a single invocation for process-based llama-tts (avoids reloading 270MB-1GB weights per sentence)
+        val chunks = if (isProcessLocalTts && rawChunks.size > 1) {
+            val merged = rawChunks.joinToString(" ").trim()
+            if (merged.length <= 420) listOf(merged) else rawChunks
+        } else {
+            rawChunks
+        }
 
         val gen = generationSeq.get()
         for (chunk in chunks) {
