@@ -76,8 +76,9 @@ internal class ChatTable(
         animationsEnabled = { LlmSettings.animatedPortraitsEnabled() }
     )
     private val headerRow = Table()
-    private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14)
-    private val treatyStatusLabel = "".toLabel(fontColor = Color.GOLD, fontSize = 13)
+    private val headerTextCol = Table().apply { defaults().left() }
+    private val modelLabel = "AI: ${LlmSettings.statusDescription()}".toLabel(fontColor = Color.GRAY, fontSize = 14).apply { wrap = true }
+    private val treatyStatusLabel = "".toLabel(fontColor = Color.GOLD, fontSize = 13).apply { wrap = true }
     private val voiceStatusLabel = "".toLabel(fontColor = Color.CYAN, fontSize = 12)
     private val muteVoiceButton = "Mute".toTextButton()
     private val skipVoiceButton = "Skip".toTextButton()
@@ -113,9 +114,6 @@ internal class ChatTable(
     private val bottomRow = Table().apply { defaults().pad(5f) }
 
     private val portraitCell: Cell<LeaderPortraitActor>
-    private val modelLabelCell: Cell<Label>
-    private val treatyStatusCell: Cell<Label>
-    private val voiceControlsCell: Cell<Table>
     private val scrollPaneCell: Cell<ScrollPane>
     private val dealCardCell: Cell<Table>
     private val quickPromptsCell: Cell<ScrollPane>
@@ -141,13 +139,7 @@ internal class ChatTable(
     init {
         top()
         pad(DEFAULT_PAD)
-        val headerTextCol = Table().apply { defaults().left() }
-        headerTextCol.add(titleLabel).left().row()
-        modelLabelCell = headerTextCol.add(modelLabel).left().padBottom(2f)
-        headerTextCol.row()
         treatyStatusLabel.setText(negotiation.activeTreatySummary(aiCiv, humanCiv))
-        treatyStatusCell = headerTextCol.add(treatyStatusLabel).left().padBottom(2f)
-        headerTextCol.row()
 
         muteVoiceButton.onClick {
             val nowMuted = ttsPlayer.toggleMute()
@@ -160,13 +152,11 @@ internal class ChatTable(
         voiceControlsRow.add(muteVoiceButton)
         voiceControlsRow.add(skipVoiceButton)
         voiceControlsRow.add(voiceStatusLabel).padLeft(4f)
-        voiceControlsRow.isVisible = TtsSettings.isEnabled()
-        voiceControlsCell = headerTextCol.add(voiceControlsRow).left()
-        headerTextCol.row()
 
-        portraitCell = headerRow.add(portraitActor).padRight(10f)
-        headerRow.add(headerTextCol).left()
-        add(headerRow).colspan(2).padBottom(4f).row()
+        portraitCell = headerRow.add(portraitActor).top().padRight(10f)
+        headerRow.add(headerTextCol).top().left().expandX().fillX()
+        rebuildHeaderTextCol(keyboardOpen = false)
+        add(headerRow).colspan(2).width(chatWidth).left().padBottom(4f).row()
         addSeparator()
         scrollPaneCell = add(scrollPane).colspan(2).width(chatWidth).minHeight(MIN_SCROLL_HEIGHT).expandY().fillY().padTop(5f)
         row()
@@ -309,11 +299,34 @@ internal class ChatTable(
         }
     }
 
+    private fun rebuildHeaderTextCol(keyboardOpen: Boolean) {
+        val portraitAllowance = if (keyboardOpen) 0f else (portraitActor.prefWidth + 14f)
+        val textColWidth = (chatWidth - portraitAllowance).coerceAtLeast(180f)
+        headerTextCol.clearChildren()
+        headerTextCol.add(titleLabel).left().row()
+        if (!keyboardOpen) {
+            headerTextCol.add(modelLabel).width(textColWidth).left().padBottom(2f).row()
+            headerTextCol.add(treatyStatusLabel).width(textColWidth).left().padBottom(4f).row()
+            if (TtsSettings.isEnabled()) {
+                voiceControlsRow.isVisible = true
+                voiceControlsRow.invalidate()
+                headerTextCol.add(voiceControlsRow).left().padTop(2f).row()
+            } else {
+                voiceControlsRow.isVisible = false
+            }
+        } else {
+            voiceControlsRow.isVisible = false
+        }
+        headerTextCol.invalidate()
+        headerTextCol.pack()
+    }
+
     private fun applyVisibleArea(visibleArea: Rectangle) {
         lastVisibleArea = Rectangle(visibleArea)
         val newWidth = computeChatWidth()
         if (kotlin.math.abs(newWidth - chatWidth) > 8f) {
             chatWidth = newWidth
+            getCell(headerRow)?.width(chatWidth)
             scrollPaneCell.width(chatWidth)
             dealCardCell.width(chatWidth)
             quickPromptsCell.width(chatWidth)
@@ -328,22 +341,13 @@ internal class ChatTable(
         padTop(topInset + if (keyboardOpen) 4f else DEFAULT_PAD)
         padBottom(keyboardInset + if (keyboardOpen) 6f else DEFAULT_PAD)
 
-        modelLabel.isVisible = !keyboardOpen
-        treatyStatusLabel.isVisible = !keyboardOpen
         portraitActor.isVisible = !keyboardOpen
-        val showVoiceControls = !keyboardOpen && TtsSettings.isEnabled()
-        voiceControlsRow.isVisible = showVoiceControls
         if (keyboardOpen) {
-            modelLabelCell.height(0f).padBottom(0f)
-            treatyStatusCell.height(0f).padBottom(0f)
-            voiceControlsCell.height(0f)
             portraitCell.size(0f).padRight(0f)
         } else {
-            modelLabelCell.height(Value.prefHeight).padBottom(2f)
-            treatyStatusCell.height(Value.prefHeight).padBottom(2f)
-            if (showVoiceControls) voiceControlsCell.height(Value.prefHeight) else voiceControlsCell.height(0f)
             portraitCell.size(portraitActor.prefWidth, portraitActor.prefHeight).padRight(10f)
         }
+        rebuildHeaderTextCol(keyboardOpen)
 
         quickPromptsScroll.isVisible = !keyboardOpen
         if (keyboardOpen) {

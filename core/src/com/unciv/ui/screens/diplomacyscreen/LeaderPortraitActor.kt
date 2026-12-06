@@ -131,11 +131,13 @@ data class FaceLandmarkConfig(
 }
 
 /**
- * Resolves external moddable leader portrait packs from `leader-portraits/<LeaderName>/`
+ * Resolves external moddable or bundled leader portrait packs from `leader-portraits/`
+ * (supporting both `leader-portraits/<Leader>/base.png` folders and flat `leader-portraits/<Leader><Civ>.png` files)
  * without requiring Unciv texture-atlas recompilation.
  */
 object LeaderPortraitPack {
     private val cleanKeyRx = Regex("[^a-z0-9]")
+    private val imageExtensions = setOf("png", "jpg", "jpeg")
 
     fun resolvePortraitsDirectory(): File {
         val baseDir = PlatformLlm.resolveModelsDirectory().parentFile ?: PlatformLlm.resolveModelsDirectory()
@@ -149,16 +151,26 @@ object LeaderPortraitPack {
             add(resolvePortraitsDirectory())
             val cwdPortraits = File("leader-portraits")
             if (cwdPortraits.exists() && cwdPortraits.isDirectory) add(cwdPortraits)
-        }.distinctBy { it.absolutePath }
+            val parentPortraits = File("../leader-portraits")
+            if (parentPortraits.exists() && parentPortraits.isDirectory) add(parentPortraits)
+        }.distinctBy { it.canonicalPathOrAbsolute() }
     }
 
-    /** Counts how many leader folders currently have a `base.png` or `base.jpg` installed. */
+    private fun File.canonicalPathOrAbsolute(): String = try {
+        canonicalPath
+    } catch (_: Throwable) {
+        absolutePath
+    }
+
+    /** Counts how many leader portraits (directory packs or flat PNG/JPG files) are installed. */
     fun countInstalledPortraits(customRoot: File? = null): Int {
         val seen = LinkedHashSet<String>()
         for (root in searchRoots(customRoot)) {
-            root.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
-                if (findBaseFile(dir) != null) {
-                    seen.add(normalizeKey(dir.name))
+            root.listFiles()?.forEach { entry ->
+                if (entry.isDirectory && findBaseFile(entry) != null) {
+                    seen.add(normalizeKey(entry.name))
+                } else if (isPortraitImageFile(entry)) {
+                    seen.add(normalizeKey(entry.nameWithoutExtension))
                 }
             }
         }
@@ -193,6 +205,43 @@ object LeaderPortraitPack {
         return null
     }
 
+    /** Finds a matching flat single-file portrait (e.g. `AlexanderGreece.png` or `AugustusCaesar.png`) on disk. */
+    fun findFlatLeaderFile(
+        leaderName: String,
+        civName: String,
+        customRoot: File? = null
+    ): File? {
+        for (root in searchRoots(customRoot)) {
+            if (!root.exists() || !root.isDirectory) continue
+            val files = root.listFiles()?.filter { isPortraitImageFile(it) } ?: continue
+            val match = files.firstOrNull { matchesNameStem(it.nameWithoutExtension, leaderName, civName) }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    /** Matches a portrait filename stem against leader name, civ name, or `LeaderCiv` combinations. */
+    fun matchesNameStem(stem: String, leaderName: String, civName: String): Boolean {
+        val s = normalizeKey(stem)
+        if (s.isEmpty()) return false
+        val lk = normalizeKey(leaderName)
+        val ck = normalizeKey(civName)
+        val exactCandidates = buildSet {
+            if (lk.isNotEmpty()) add(lk)
+            if (ck.isNotEmpty()) add(ck)
+            if (lk.isNotEmpty() && ck.isNotEmpty()) {
+                add(lk + ck)
+                add(ck + lk)
+            }
+        }
+        if (s in exactCandidates) return true
+        return lk.length >= 4 && s.startsWith(lk)
+    }
+
+    private fun isPortraitImageFile(file: File): Boolean =
+        file.exists() && file.isFile && file.length() > 0L &&
+            file.extension.lowercase() in imageExtensions
+
     fun findBaseFile(dir: File): File? =
         listOf("base.png", "base.jpg", "base.jpeg")
             .map { File(dir, it) }
@@ -208,6 +257,11 @@ object LeaderPortraitPack {
         if (!jsonFile.exists() || !jsonFile.isFile) return FaceLandmarkConfig()
         return runCatching { FaceLandmarkConfig.parseJson(jsonFile.readText(Charsets.UTF_8)) }
             .getOrDefault(FaceLandmarkConfig())
+    }
+
+    fun hasCustomFaceConfig(dir: File): Boolean {
+        val jsonFile = File(dir, "face.json")
+        return jsonFile.exists() && jsonFile.isFile
     }
 
     private fun normalizeKey(value: String): String =
@@ -392,6 +446,7 @@ internal class LeaderPortraitActor(
     val hasFacePortrait: Boolean
     private val hasExplicitMouthLayers: Boolean
     private val hasExplicitBlinkLayer: Boolean
+    private var isPixelArtSingleLayer: Boolean = false
 
     private val activePortraitSize: Float
     private val ringPadding: Float
@@ -400,8 +455,9 @@ internal class LeaderPortraitActor(
 
     init {
         val loadedFromDisk = tryLoadFromDisk()
-        val loadedFromAtlas = if (!loadedFromDisk) tryLoadFromAtlas() else false
-        hasFacePortrait = loadedFromDisk || loadedFromAtlas
+        val loadedFromInternal = if (!loadedFromDisk) tryLoadFromInternalAssets() else false
+        val loadedFromAtlas = if (!loadedFromDisk && !loadedFromInternal) tryLoadFromAtlas() else false
+        hasFacePortrait = loadedFromDisk || loadedFromInternal || loadedFromAtlas
         hasExplicitMouthLayers = mouthLayers.isNotEmpty()
         hasExplicitBlinkLayer = eyesBlinkLayer != null
 
@@ -528,10 +584,10 @@ internal class LeaderPortraitActor(
         }
 
         if (hasFacePortrait && animationsEnabled()) {
-            if (!hasExplicitBlinkLayer && blinkRemaining > 0f) {
+            if (!isPixelArtSingleLayer && !hasExplicitBlinkLayer && blinkRemaining > 0f) {
                 drawProceduralBlink(batch, parentAlpha)
             }
-            if (!hasExplicitMouthLayers && cadence.currentMouthShape != MouthShape.CLOSED) {
+            if (!isPixelArtSingleLayer && !hasExplicitMouthLayers && cadence.currentMouthShape != MouthShape.CLOSED) {
                 drawProceduralMouth(batch, parentAlpha)
             }
             drawMoodFrameBorder(batch, parentAlpha)
@@ -692,29 +748,100 @@ internal class LeaderPortraitActor(
     }
 
     private fun tryLoadFromDisk(): Boolean {
-        val dir = LeaderPortraitPack.findLeaderDirectory(leaderName, civName) ?: return false
-        val baseFile = LeaderPortraitPack.findBaseFile(dir) ?: return false
-        baseLayer = loadDiskImage(baseFile) ?: return false
-        faceConfig = LeaderPortraitPack.loadFaceConfig(dir)
+        val dir = LeaderPortraitPack.findLeaderDirectory(leaderName, civName)
+        if (dir != null) {
+            val baseFile = LeaderPortraitPack.findBaseFile(dir) ?: return false
+            baseLayer = loadDiskImage(baseFile) ?: return false
+            faceConfig = LeaderPortraitPack.loadFaceConfig(dir)
 
-        eyesOpenLayer = LeaderPortraitPack.findLayerFile(dir, "eyes_open")?.let { loadDiskImage(it) }
-        eyesBlinkLayer = LeaderPortraitPack.findLayerFile(dir, "eyes_blink")?.let { loadDiskImage(it) }
-        LeaderPortraitPack.findLayerFile(dir, "mouth_closed")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.CLOSED] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "mouth_slight")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.SLIGHT_OPEN] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "mouth_ah")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.WIDE_AH] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "mouth_oh")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.ROUND_OH] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "mouth_ee")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.NARROW_EE] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "expr_pleased")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.PLEASED] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "expr_stern")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.STERN] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "expr_sceptical")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.SCEPTICAL] = img } }
-        LeaderPortraitPack.findLayerFile(dir, "expr_furious")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.FURIOUS] = img } }
+            eyesOpenLayer = LeaderPortraitPack.findLayerFile(dir, "eyes_open")?.let { loadDiskImage(it) }
+            eyesBlinkLayer = LeaderPortraitPack.findLayerFile(dir, "eyes_blink")?.let { loadDiskImage(it) }
+            LeaderPortraitPack.findLayerFile(dir, "mouth_closed")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.CLOSED] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "mouth_slight")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.SLIGHT_OPEN] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "mouth_ah")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.WIDE_AH] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "mouth_oh")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.ROUND_OH] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "mouth_ee")?.let { loadDiskImage(it)?.let { img -> mouthLayers[MouthShape.NARROW_EE] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "expr_pleased")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.PLEASED] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "expr_stern")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.STERN] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "expr_sceptical")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.SCEPTICAL] = img } }
+            LeaderPortraitPack.findLayerFile(dir, "expr_furious")?.let { loadDiskImage(it)?.let { img -> moodLayers[LeaderMoodState.FURIOUS] = img } }
+            val tex = ownedTextures.firstOrNull()
+            isPixelArtSingleLayer = tex != null && tex.width <= 128 && tex.height <= 128 &&
+                eyesBlinkLayer == null && mouthLayers.isEmpty() && !LeaderPortraitPack.hasCustomFaceConfig(dir)
+            return true
+        }
+
+        val flatFile = LeaderPortraitPack.findFlatLeaderFile(leaderName, civName) ?: return false
+        baseLayer = loadDiskImage(flatFile) ?: return false
+        val tex = ownedTextures.firstOrNull()
+        isPixelArtSingleLayer = tex != null && tex.width <= 128 && tex.height <= 128
         return true
+    }
+
+    /** Loads portraits bundled inside APK `assets/leader-portraits/` or Desktop JAR resources. */
+    private fun tryLoadFromInternalAssets(): Boolean {
+        val filesApi = try { Gdx.files } catch (_: Throwable) { null } ?: return false
+
+        // 1. Check build-generated index.txt for flat or nested filenames
+        val indexHandle = filesApi.internal("leader-portraits/index.txt")
+        if (indexHandle.exists()) {
+            val entries = runCatching { indexHandle.readString("UTF-8").lines() }
+                .getOrDefault(emptyList())
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+            val matchedEntry = entries.firstOrNull { relPath ->
+                val fileName = relPath.substringAfterLast('/')
+                val stem = fileName.substringBeforeLast('.')
+                LeaderPortraitPack.matchesNameStem(stem, leaderName, civName)
+            }
+            if (matchedEntry != null) {
+                val handle = filesApi.internal("leader-portraits/$matchedEntry")
+                if (handle.exists()) {
+                    baseLayer = loadHandleImage(handle) ?: return false
+                    val tex = ownedTextures.firstOrNull()
+                    isPixelArtSingleLayer = tex != null && tex.width <= 128 && tex.height <= 128
+                    return true
+                }
+            }
+        }
+
+        // 2. Fallback direct probe for standard internal paths
+        val cleanLeader = leaderName.replace(" ", "")
+        val cleanCiv = civName.replace(" ", "")
+        val directPaths = listOf(
+            "leader-portraits/$leaderName/base.png",
+            "leader-portraits/$civName/base.png",
+            "leader-portraits/$leaderName.png",
+            "leader-portraits/$cleanLeader$cleanCiv.png",
+            "leader-portraits/$cleanLeader.png"
+        ).distinct()
+        for (path in directPaths) {
+            val handle = filesApi.internal(path)
+            if (handle.exists()) {
+                baseLayer = loadHandleImage(handle) ?: continue
+                val tex = ownedTextures.firstOrNull()
+                isPixelArtSingleLayer = tex != null && tex.width <= 128 && tex.height <= 128
+                return true
+            }
+        }
+        return false
     }
 
     private fun loadDiskImage(file: File): Image? = try {
         val handle = Gdx.files?.absolute(file.absolutePath) ?: FileHandle(file)
+        loadHandleImage(handle)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun loadHandleImage(handle: FileHandle): Image? = try {
         val texture = Texture(handle).apply {
-            setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+            val filter = if (width <= 128 && height <= 128) {
+                Texture.TextureFilter.Nearest
+            } else {
+                Texture.TextureFilter.Linear
+            }
+            setFilter(filter, filter)
         }
         ownedTextures.add(texture)
         Image(TextureRegion(texture))

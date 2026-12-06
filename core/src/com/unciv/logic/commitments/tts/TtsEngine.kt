@@ -9,6 +9,7 @@ import java.util.Properties
 /** Available TTS execution backends. */
 enum class TtsBackendType(val displayLabel: String) {
     Off("Off"),
+    DeviceSystem("Device Voice (Built-in Android TTS)"),
     LocalChatterbox("Local TTS (Chatterbox / Pocket / Custom)"),
     HttpServer("Local / LAN Server (Orpheus / Chatterbox / OpenAI-API)");
 
@@ -297,10 +298,10 @@ object TtsSettings {
         persist(KEY_ENABLED, enabled.toString())
         if (enabled && backend() == TtsBackendType.Off) {
             val rec = PlatformHardwareProfile.currentRecommendation()
-            val chosen = if (rec.localTtsAllowedByDefault || experimentalOverride()) {
-                TtsBackendType.LocalChatterbox
-            } else {
-                TtsBackendType.HttpServer
+            val chosen = when {
+                AndroidSystemTtsBackend.isAndroidRuntime() -> TtsBackendType.DeviceSystem
+                rec.localTtsAllowedByDefault || experimentalOverride() -> TtsBackendType.LocalChatterbox
+                else -> TtsBackendType.HttpServer
             }
             setBackend(chosen)
         }

@@ -28,6 +28,7 @@ class TtsAudioPlayer(
     )
 
     val modelManager = TtsModelManager()
+    private val deviceSystemBackend = AndroidSystemTtsBackend()
     private val localBackend = ChatterboxTurboTtsBackend(modelManager)
     private val httpBackend = HttpTtsBackend()
 
@@ -115,6 +116,7 @@ class TtsAudioPlayer(
     fun stopAndFlush() {
         generationSeq.incrementAndGet()
         queue.clear()
+        deviceSystemBackend.cancelActive()
         localBackend.cancelActive()
         httpBackend.cancelActive()
         speakingNow.set(false)
@@ -134,6 +136,7 @@ class TtsAudioPlayer(
         if (!rec.tier.name.equals("Desktop", ignoreCase = true)) {
             Thread({
                 try { localBackend.unload() } catch (_: Throwable) {}
+                try { deviceSystemBackend.unload() } catch (_: Throwable) {}
             }, "Unciv-TTS-Unload").apply {
                 isDaemon = true
                 start()
@@ -152,7 +155,8 @@ class TtsAudioPlayer(
     }
 
     private fun activeEngine(): TtsEngine? = when (TtsSettings.backend()) {
-        TtsBackendType.LocalChatterbox -> localBackend
+        TtsBackendType.DeviceSystem -> deviceSystemBackend
+        TtsBackendType.LocalChatterbox -> if (localBackend.isAvailable()) localBackend else deviceSystemBackend.takeIf { it.isAvailable() }
         TtsBackendType.HttpServer -> httpBackend
         TtsBackendType.Off -> null
     }
@@ -165,7 +169,9 @@ class TtsAudioPlayer(
     ) {
         val spec = modelManager.findById(TtsSettings.selectedModelId())
             ?: TtsModelSpec.byIdOrDefault(TtsSettings.selectedModelId())
-        val supportsCues = TtsSettings.backend() == TtsBackendType.HttpServer || spec.supportsParalinguisticCues
+        val usingDeviceVoice = activeEngine() === deviceSystemBackend
+        val supportsCues = !usingDeviceVoice &&
+            (TtsSettings.backend() == TtsBackendType.HttpServer || spec.supportsParalinguisticCues)
         val chunks = TtsTextSanitiser.chunkForSynthesis(rawText, keepParalinguisticCues = supportsCues)
         if (chunks.isEmpty()) return
 
@@ -217,7 +223,7 @@ class TtsAudioPlayer(
         val snap = PlatformHardwareProfile.currentSnapshot()
 
         // Swap-Mode protection (8 GB Mobile): unload LLM before local TTS if free RAM < 1.8 GB
-        val isLocal = TtsSettings.backend() == TtsBackendType.LocalChatterbox
+        val isLocal = engine === localBackend
         if (isLocal && TtsSafetyGuard.shouldUnloadLlmBeforeTts(rec, snap.availableRamMb)) {
             LlmSettings.onDeviceBackend.unloadForSwapMode()
         }

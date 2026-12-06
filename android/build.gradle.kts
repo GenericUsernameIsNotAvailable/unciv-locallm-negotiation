@@ -94,7 +94,29 @@ tasks.register("texturePacker") {
 // called every time gradle gets executed, takes the native dependencies of
 // the natives configuration, and extracts them to the proper libs/ folders
 // so they get packed with the APK.
+tasks.register("syncLeaderPortraits") {
+    val srcDir = rootProject.file("leader-portraits")
+    val dstDir = file("assets/leader-portraits")
+    doLast {
+        if (dstDir.exists()) {
+            dstDir.deleteRecursively()
+        }
+        if (srcDir.exists() && srcDir.isDirectory) {
+            dstDir.mkdirs()
+            srcDir.copyRecursively(dstDir, overwrite = true)
+            val indexLines = dstDir.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in setOf("png", "jpg", "jpeg") }
+                .map { it.relativeTo(dstDir).invariantSeparatorsPath }
+                .sorted()
+                .toList()
+            File(dstDir, "index.txt").writeText(indexLines.joinToString("\n"), Charsets.UTF_8)
+            logger.info("Synced ${indexLines.size} leader portraits into ${dstDir.path}")
+        }
+    }
+}
+
 tasks.register("copyAndroidNatives") {
+    dependsOn("syncLeaderPortraits")
     val natives: Configuration by configurations
 
     doFirst {

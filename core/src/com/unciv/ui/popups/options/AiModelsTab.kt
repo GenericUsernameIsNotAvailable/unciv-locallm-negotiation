@@ -5,6 +5,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.unciv.logic.commitments.llm.MobileModelSpec
 import com.unciv.logic.negotiation.LlmSettings
 import com.unciv.logic.negotiation.ReplyLengthPreset
+import com.unciv.logic.commitments.tts.AndroidSystemTtsBackend
 import com.unciv.logic.commitments.tts.HttpTtsBackend
 import com.unciv.logic.commitments.tts.LeaderVoiceDirector
 import com.unciv.logic.commitments.tts.PlatformHardwareProfile
@@ -477,8 +478,9 @@ internal class AiModelsTab(
             val isSel = bType == currentBackend
             val shortLabel = when (bType) {
                 TtsBackendType.Off -> "Off"
+                TtsBackendType.DeviceSystem -> "Device Voice"
                 TtsBackendType.LocalChatterbox -> "Local TTS"
-                TtsBackendType.HttpServer -> "LAN / HTTP Server"
+                TtsBackendType.HttpServer -> "LAN / HTTP"
             }
             val btn = (if (isSel) "* $shortLabel" else shortLabel).toTextButton().apply {
                 if (isSel) disable()
@@ -524,7 +526,37 @@ internal class AiModelsTab(
         })
         card.add(volRow).colspan(2).left().padBottom(6f).row()
 
-        // HTTP / LAN Server Config (when HttpServer selected)
+        // Built-in Android Device Voice Info & Test (when DeviceSystem selected)
+        if (currentBackend == TtsBackendType.DeviceSystem) {
+            card.add(
+                "Uses Android's built-in offline Text-to-Speech engine with per-leader pitch & speed profiles (0 MB download)."
+                    .toLabel(Color.LIME, 12).apply { wrap = true }
+            ).colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
+            card.add("Test Device Voice".toTextButton().apply {
+                onClick {
+                    disable()
+                    setText("Testing...")
+                    ttsStatusLabel.color = Color.CYAN
+                    ttsStatusLabel.setText("Testing built-in Android Device Voice...")
+                    Concurrency.run("Test Device TTS") {
+                        val tester = AndroidSystemTtsBackend()
+                        val msg = try {
+                            tester.testDeviceVoice()
+                        } finally {
+                            tester.unload()
+                        }
+                        launchOnGLThread {
+                            enable()
+                            setText("Test Device Voice")
+                            ttsStatusLabel.color = if (msg.startsWith("Device Voice OK")) Color.LIME else Color.SALMON
+                            ttsStatusLabel.setText(msg)
+                        }
+                    }
+                }
+            }).colspan(2).left().padBottom(6f).row()
+        }
+
+                // HTTP / LAN Server Config (when HttpServer selected)
         if (currentBackend == TtsBackendType.HttpServer) {
             card.add("LAN / Local TTS Server URL (Orpheus / Chatterbox / OpenAI /v1/audio/speech):".toLabel(Color.SKY, 13)).colspan(2).left().row()
             ttsServerUrlField.text = TtsSettings.serverUrl()
