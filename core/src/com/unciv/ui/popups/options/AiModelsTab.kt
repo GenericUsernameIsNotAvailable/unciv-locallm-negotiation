@@ -607,24 +607,49 @@ internal class AiModelsTab(
             }
             card.add(localNotice.toLabel(if (engineReady) Color.LIME else Color.GOLD, 12).apply { wrap = true })
                 .colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
-            card.add("Test Local Voice".toTextButton().apply {
+            val localBtnRow = Table().apply { defaults().padRight(6f) }
+            localBtnRow.add("Test Local Voice".toTextButton().apply {
                 onClick {
                     disable()
                     setText("Synthesising...")
                     ttsStatusLabel.color = Color.CYAN
-                    ttsStatusLabel.setText("Synthesising test line with on-device neural TTS (first run may take 5-15s)...")
+                    ttsStatusLabel.setText("Checking llama-tts engine & synthesising test line (first run may download engine + take 5-15s)...")
                     Concurrency.run("Test Local TTS") {
                         val msg = com.unciv.logic.commitments.tts.ChatterboxTurboTtsBackend(ttsModelManager)
                             .testLocalNeuralVoice()
                         launchOnGLThread {
-                            enable()
-                            setText("Test Local Voice")
                             ttsStatusLabel.color = if (msg.contains("OK")) Color.LIME else Color.SALMON
                             ttsStatusLabel.setText(msg)
+                            rebuildContent()
                         }
                     }
                 }
-            }).colspan(2).left().padBottom(6f).row()
+            })
+            if (!engineReady && !AndroidSystemTtsBackend.isAndroidRuntime()) {
+                localBtnRow.add("Download llama-tts Engine".toTextButton().apply {
+                    onClick {
+                        disable()
+                        setText("Downloading...")
+                        ttsStatusLabel.color = Color.CYAN
+                        ttsStatusLabel.setText("Downloading official llama.cpp desktop binaries (includes llama-tts)...")
+                        Concurrency.run("Download llama-tts") {
+                            val bin = LlmSettings.modelManager.ensureStandaloneLlamaServerIfDesktop(requireTts = true)
+                            val err = LlmSettings.modelManager.lastBinaryDownloadError
+                            launchOnGLThread {
+                                if (bin != null) {
+                                    ttsStatusLabel.color = Color.LIME
+                                    ttsStatusLabel.setText("Downloaded llama-tts engine to ${bin.parentFile?.absolutePath ?: "llm-models/bin"}.")
+                                } else {
+                                    ttsStatusLabel.color = Color.SALMON
+                                    ttsStatusLabel.setText("Engine download failed: ${err ?: "unknown error"}")
+                                }
+                                rebuildContent()
+                            }
+                        }
+                    }
+                })
+            }
+            card.add(localBtnRow).colspan(2).left().padBottom(6f).row()
         }
 
                 // HTTP / LAN Server Config (when HttpServer selected)

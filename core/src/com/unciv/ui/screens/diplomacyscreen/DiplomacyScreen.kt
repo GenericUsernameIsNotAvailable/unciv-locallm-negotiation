@@ -108,19 +108,32 @@ class DiplomacyScreen(
     internal fun portraitTopBarHeight(): Float =
         if (isPortraitLayout()) 58f else 0f
 
-    private fun isPortraitChat(): Boolean = isPortraitLayout()
+    private fun isShowingOverview(): Boolean =
+        currentSelectedCiv == null && activeChatCiv == null
+
+    private fun isPortraitChat(): Boolean =
+        isPortraitLayout() || isShowingOverview()
 
     private fun applyPortraitSplitState() {
-        if (isPortraitLayout()) {
-            leftSideScroll.isVisible = false
-            splitPane.splitAmount = 0f
-            portraitNavContainer.isVisible = true
-            refreshPortraitNavBar()
-        } else {
-            leftSideScroll.isVisible = true
-            splitPane.splitAmount = 0.2f.coerceAtLeast(leftSideScroll.prefWidth / stage.width)
-            portraitDrawerOpen = false
-            portraitNavContainer.isVisible = false
+        when {
+            isPortraitLayout() -> {
+                leftSideScroll.isVisible = false
+                splitPane.splitAmount = 0f
+                portraitNavContainer.isVisible = true
+                refreshPortraitNavBar()
+            }
+            isShowingOverview() -> {
+                leftSideScroll.isVisible = false
+                splitPane.splitAmount = 0f
+                portraitDrawerOpen = false
+                portraitNavContainer.isVisible = false
+            }
+            else -> {
+                leftSideScroll.isVisible = true
+                splitPane.splitAmount = 0.2f.coerceAtLeast(leftSideScroll.prefWidth / stage.width)
+                portraitDrawerOpen = false
+                portraitNavContainer.isVisible = false
+            }
         }
     }
 
@@ -196,6 +209,13 @@ class DiplomacyScreen(
         val currentTurn = viewingCiv.gameInfo.turns
         val selectedId = (activeChatCiv ?: currentSelectedCiv)?.civID
         val rowWidth = (navWidth - 36f).coerceAtLeast(220f)
+        val allNationsBtn = "All Nations Overview".toTextButton().apply {
+            onClick {
+                portraitDrawerOpen = false
+                showNationsOverview()
+            }
+        }
+        portraitDrawerList.add(allNationsBtn).width(rowWidth).left().padBottom(6f).row()
         for (civ in viewingCiv.diplomacyFunctions.getKnownCivsSorted()) {
             val leader = civ.nation.leaderName.ifEmpty { civ.civName }
             val pairKey = "${civ.civID}>${viewingCiv.civID}"
@@ -274,16 +294,17 @@ class DiplomacyScreen(
         stage.addActor(closeButton) // This must come after the split pane so it will be above, that the button will be clickable
         applyPortraitSplitState()
 
-        val initialCiv = selectCiv ?: if (isPortraitLayout()) viewingCiv.diplomacyFunctions.getKnownCivsSorted().firstOrNull() else null
-        if (initialCiv != null) {
-            if (showTrade && selectCiv != null) {
-                val tradeTable = setTrade(initialCiv)
+        if (selectCiv != null) {
+            if (showTrade) {
+                val tradeTable = setTrade(selectCiv)
                 if (selectTrade != null)
                     tradeTable.tradeView.setStagedTrade(selectTrade)
                 tradeTable.offerColumnsTable.update()
             } else {
-                updateRightSide(initialCiv)
+                updateRightSide(selectCiv)
             }
+        } else {
+            showNationsOverview()
         }
 
         globalShortcuts.add(KeyboardBinding.Civilopedia) { openCivilopedia() }
@@ -320,6 +341,10 @@ class DiplomacyScreen(
     internal fun updateLeftSideTable(selectCiv: Civilization?) {
         leftSideTable.clear()
         leftSideTable.add().padBottom(closeButtonPad).row()  // no default pad, and make distance of first civ to top same as for the close button
+        val overviewBtn = "All Nations".toTextButton().apply {
+            onClick { showNationsOverview() }
+        }
+        leftSideTable.add(overviewBtn).pad(4f, 8f, 12f, 8f).row()
 
         var selectCivY = 0f
 
@@ -393,6 +418,233 @@ class DiplomacyScreen(
         highlightedCivButton?.background = null
         civButton.background = highlightBackground
         highlightedCivButton = civButton
+    }
+
+    /**
+     * Responsive Hall of Nations gallery shown when DiplomacyScreen opens with no civ pre-selected.
+     * Uses the full screen cleanly on Desktop, Mobile landscape, and Mobile portrait.
+     */
+    internal fun showNationsOverview() {
+        currentSelectedCiv = null
+        activeChatCiv = null
+        com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
+        applyPortraitSplitState()
+        applyLoreBackdrop(null)
+        rightSideTable.clear()
+        rightSideTable.top()
+
+        val knownCivs = viewingCiv.diplomacyFunctions.getKnownCivsSorted().toList()
+        val topPad = portraitTopBarHeight()
+        val availWidth = (stage.width - 40f).coerceAtLeast(280f)
+        val loreOn = LlmSettings.loreDiplomacyUiEnabled()
+        val customArtOn = LlmSettings.customLeaderArtworkEnabled()
+
+        val root = Table().apply {
+            top()
+            pad(16f, 20f, 24f, 20f)
+            defaults().padBottom(12f).center()
+        }
+
+        val titleText = if (loreOn) "Hall of Nations" else "Diplomacy"
+        val subtitleText = if (knownCivs.isEmpty()) {
+            "No foreign emissaries have yet reached your borders. Explore the world to establish diplomatic contact."
+        } else if (loreOn) {
+            "Select a sovereign or city-state to grant an audience, negotiate treaties, or review standing."
+        } else {
+            "Select a civilization to open diplomacy."
+        }
+        root.add(titleText.toLabel(fontColor = Color.GOLD, fontSize = 26)).padTop(6f).row()
+        root.add(subtitleText.toLabel(fontColor = Color.LIGHT_GRAY, fontSize = 15).apply {
+            wrap = true
+            setAlignment(Align.center)
+        }).width((availWidth - 40f).coerceIn(240f, 760f)).padBottom(8f).row()
+
+        if (knownCivs.isNotEmpty()) {
+            val majorCivs = knownCivs.filter { it.isMajorCiv }
+            val cityStates = knownCivs.filter { it.isCityState }
+
+            val cols = when {
+                isPortraitLayout() -> if (availWidth >= 520f) 2 else 1
+                availWidth >= 1060f -> 3
+                availWidth >= 660f -> 2
+                else -> 1
+            }
+
+            if (majorCivs.isNotEmpty()) {
+                val actualCols = cols.coerceAtMost(majorCivs.size).coerceAtLeast(1)
+                val cardWidth = ((availWidth - (actualCols + 1) * 14f) / actualCols).coerceIn(240f, 360f)
+                if (cityStates.isNotEmpty()) {
+                    root.add("Major Civilizations".toLabel(fontColor = Color.GOLD, fontSize = 18))
+                        .left().padTop(4f).row()
+                }
+                val majorGrid = Table().apply { defaults().pad(7f).top() }
+                majorCivs.forEachIndexed { idx, civ ->
+                    majorGrid.add(buildNationOverviewCard(civ, cardWidth, loreOn, customArtOn)).width(cardWidth)
+                    if ((idx + 1) % actualCols == 0) majorGrid.row()
+                }
+                root.add(majorGrid).center().row()
+            }
+
+            if (cityStates.isNotEmpty()) {
+                val csCols = (cols + if (!isPortraitLayout() && availWidth >= 1060f) 1 else 0)
+                    .coerceAtMost(cityStates.size)
+                    .coerceAtLeast(1)
+                val csCardWidth = ((availWidth - (csCols + 1) * 12f) / csCols).coerceIn(210f, 290f)
+                root.add("City-States".toLabel(fontColor = Color.GOLD, fontSize = 18))
+                    .left().padTop(8f).row()
+                val csGrid = Table().apply { defaults().pad(6f).top() }
+                cityStates.forEachIndexed { idx, civ ->
+                    csGrid.add(buildNationOverviewCard(civ, csCardWidth, loreOn, customArtOn)).width(csCardWidth)
+                    if ((idx + 1) % csCols == 0) csGrid.row()
+                }
+                root.add(csGrid).center().row()
+            }
+        }
+
+        val scroll = ScrollPane(root).apply {
+            setFadeScrollBars(false)
+            setScrollingDisabled(true, false)
+        }
+        rightSideTable.add(scroll).padTop(topPad).height((stage.height - topPad).coerceAtLeast(200f)).growX()
+        refreshPortraitNavBar()
+    }
+
+    private fun buildNationOverviewCard(
+        civ: Civilization,
+        cardWidth: Float,
+        loreOn: Boolean,
+        customArtOn: Boolean
+    ): Table {
+        val diplomacy = civ.getDiplomacyManager(viewingCiv)!!
+        val relationLevel = diplomacy.relationshipLevel()
+        val isAtWar = civ.isAtWarWith(viewingCiv)
+        val pairKey = "${civ.civID}>${viewingCiv.civID}"
+        val hasDeal = ChatStore.hasAnyPendingDealFor(pairKey, viewingCiv.gameInfo.turns)
+        val mood = DiplomacyLoreWriter.resolveMood(civ, viewingCiv, diplomacy)
+
+        val statusText: String
+        val statusColor: Color
+        when {
+            isAtWar -> {
+                statusText = "At War"
+                statusColor = Color.SALMON
+            }
+            civ.isHuman() && viewingCiv.isHuman() -> {
+                statusText = getHumanRelationshipText(diplomacy)
+                statusColor = getHumanRelationshipColor(diplomacy)
+            }
+            diplomacy.diplomaticStatus == DiplomaticStatus.DefensivePact -> {
+                statusText = "Defensive Pact"
+                statusColor = Color(0.75f, 0.55f, 1f, 1f)
+            }
+            else -> {
+                val score = if (civ.isCityState) diplomacy.getInfluence().toInt() else diplomacy.opinionOfOtherCiv().toInt()
+                statusText = "${relationLevel.name.tr()} ($score)"
+                statusColor = when (relationLevel) {
+                    RelationshipLevel.Neutral -> Color.WHITE
+                    RelationshipLevel.Favorable, RelationshipLevel.Friend, RelationshipLevel.Ally -> Color.LIME
+                    RelationshipLevel.Afraid -> Color.YELLOW
+                    else -> Color.SALMON
+                }
+            }
+        }
+
+        val cardBg = if (loreOn) {
+            DiplomacyBackdropBuilder.dispatchCardBackground(mood.accentColor, emphasis = hasDeal || isAtWar)
+        } else {
+            skinStrings.getUiBackground("General/Border", tintColor = highlightColor)
+        }
+
+        val card = Table().apply {
+            background = cardBg
+            pad(12f)
+            left()
+        }
+
+        val emblemSize = if (civ.isMajorCiv && customArtOn) 30f else 68f
+        val emblem = ImageGetter.getNationPortrait(civ.nation, emblemSize)
+        val dotSize = if (emblemSize > 40f) 22f else 12f
+        val dotColor = when {
+            civ.isHuman() && viewingCiv.isHuman() -> getHumanRelationshipColor(diplomacy)
+            diplomacy.diplomaticStatus == DiplomaticStatus.DefensivePact -> Color.PURPLE
+            isAtWar -> Color.RED
+            else -> relationLevel.color
+        }
+        emblem.addActor(ImageGetter.getCircle(color = dotColor, size = dotSize))
+
+        if (civ.isCityState) {
+            val innerColor = civ.gameInfo.ruleset.nations[civ.civName]!!.getInnerColor()
+            val typeIcon = ImageGetter.getImage("CityStateIcons/" + civ.cityStateType.name)
+                .surroundWithCircle(size = 24f, color = innerColor).apply {
+                    actor.color = ImageGetter.CHARCOAL
+                }
+            emblem.addActor(typeIcon)
+            typeIcon.y = floor(emblem.height - typeIcon.height)
+            typeIcon.x = floor(emblem.width - typeIcon.width)
+            if (civ.questManager.haveQuestsFor(viewingCiv)) {
+                val questIcon = ImageGetter.getImage(NotificationIcon.Quest)
+                    .surroundWithCircle(size = 22f, color = Color.GOLDENROD)
+                emblem.addActor(questIcon)
+                questIcon.x = floor(emblem.width - questIcon.width)
+            }
+        }
+
+        val visualWidth: Float
+        if (civ.isMajorCiv && customArtOn) {
+            val portrait = LeaderPortraitActor(
+                civ = civ,
+                portraitSize = 68f,
+                animationsEnabled = { false }
+            ).apply {
+                setMood(
+                    when (mood) {
+                        DiplomacySceneMood.WAR -> LeaderMoodState.FURIOUS
+                        DiplomacySceneMood.HOSTILE -> LeaderMoodState.STERN
+                        DiplomacySceneMood.FRIENDLY, DiplomacySceneMood.ALLIED -> LeaderMoodState.PLEASED
+                        DiplomacySceneMood.NEUTRAL -> LeaderMoodState.NEUTRAL
+                    }
+                )
+            }
+            card.add(portrait).padRight(10f).top()
+            visualWidth = portrait.prefWidth + 14f
+        } else {
+            card.add(emblem).size(emblemSize).padRight(12f).center()
+            visualWidth = emblemSize + 16f
+        }
+
+        val infoWidth = (cardWidth - visualWidth - 26f).coerceAtLeast(120f)
+        val infoCol = Table().apply { defaults().left() }
+
+        val leaderName = civ.nation.leaderName.ifEmpty { civ.civName }
+        val titleRow = Table().apply { defaults().left() }
+        titleRow.add(leaderName.toLabel(fontColor = Color.WHITE, fontSize = 18, hideIcons = true).apply { wrap = true })
+            .width((infoWidth - (if (civ.isMajorCiv && customArtOn) 36f else 0f)).coerceAtLeast(90f)).left()
+        if (civ.isMajorCiv && customArtOn) {
+            titleRow.add(emblem).size(emblemSize).padLeft(6f).top()
+        }
+        infoCol.add(titleRow).left().padBottom(2f).row()
+
+        if (civ.isMajorCiv) {
+            val eraSuffix = if (loreOn) "  |  ${DiplomacyLoreWriter.eraDescriptor(civ)}" else ""
+            infoCol.add("${civ.civName}$eraSuffix".toLabel(fontColor = Color.LIGHT_GRAY, fontSize = 13, hideIcons = true).apply { wrap = true })
+                .width(infoWidth).left().padBottom(3f).row()
+        } else {
+            infoCol.add(civ.cityStateType.name.tr().toLabel(fontColor = Color.LIGHT_GRAY, fontSize = 13))
+                .left().padBottom(3f).row()
+        }
+
+        infoCol.add(statusText.toLabel(fontColor = statusColor, fontSize = 14)).left().padBottom(2f).row()
+
+        if (hasDeal) {
+            infoCol.add("[Pending Deal Waiting]".toLabel(fontColor = Color.GOLD, fontSize = 13)).left().row()
+        }
+
+        card.add(infoCol).top().left().expandX().fillX()
+        card.onClick {
+            updateLeftSideTable(civ)
+            updateRightSide(civ)
+        }
+        return card
     }
 
     internal fun updateRightSide(otherCiv: Civilization) {
@@ -628,6 +880,9 @@ class DiplomacyScreen(
         super.resize(width, height)
         positionCloseButton()
         applyPortraitSplitState()
+        if (isShowingOverview()) {
+            showNationsOverview()
+        }
     }
 
     override fun dispose() {

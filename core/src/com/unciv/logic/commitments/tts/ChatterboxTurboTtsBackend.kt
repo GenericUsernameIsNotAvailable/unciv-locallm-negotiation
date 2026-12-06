@@ -476,7 +476,10 @@ class ChatterboxTurboTtsBackend(
                 com.unciv.logic.negotiation.LlmSettings.modelManager.ensureStandaloneLlamaServerIfDesktop(requireTts = true)
             } else null)
         if (nativeBridgeProvider() == null && cli == null) {
-            return "Native llama-tts engine not found (Android: reinstall GitHub-built APK; Desktop: check internet connection or place llama-tts.exe in llm-models/bin/)."
+            val detail = com.unciv.logic.negotiation.LlmSettings.modelManager.lastBinaryDownloadError
+            val suffix = if (!detail.isNullOrBlank()) " Detail: $detail" else ""
+            val binPath = modelManager.ttsModelsDir().parentFile?.let { File(it, "bin").absolutePath } ?: "llm-models/bin/"
+            return "Native llama-tts engine not found (Android: reinstall GitHub-built APK; Desktop: place llama-tts.exe in $binPath).$suffix"
         }
         var capturedPcm: ShortArray? = null
         var capturedErr: Throwable? = null
@@ -567,6 +570,7 @@ class ChatterboxTurboTtsBackend(
                 if (f.isFile && f.length() > 10_000L) return f
             }
         }
+        com.unciv.logic.negotiation.LlmSettings.modelManager.findLlamaTtsBinaryInBin()?.let { return it }
         return com.unciv.logic.commitments.llm.BackgroundLlmRunner.findExecutableOnPath("llama-tts")
             ?: com.unciv.logic.commitments.llm.BackgroundLlmRunner.findExecutableOnPath("llama-tts.exe")
     }

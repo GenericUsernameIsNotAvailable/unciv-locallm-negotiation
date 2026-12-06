@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.Locale
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -359,36 +360,50 @@ class OnDeviceModelManager(private val modelsDirProvider: () -> File) {
         return BackgroundLlmRunner.findExecutableOnPath(exeName)
     }
 
+    @Volatile
+    var lastBinaryDownloadError: String? = null
+        private set
+
     internal fun ensureStandaloneLlamaServerIfDesktop(requireTts: Boolean = false): File? {
         val hasServer = findLlamaServerBinary() != null
         val hasTts = !requireTts || findLlamaTtsBinaryInBin() != null
         if (hasServer && hasTts) {
+            lastBinaryDownloadError = null
             return if (requireTts) findLlamaTtsBinaryInBin() else findLlamaServerBinary()
         }
         try {
             downloadStandaloneLlamaServerIfDesktop()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastBinaryDownloadError = e.message ?: e.javaClass.simpleName
             return null
         }
-        return if (requireTts) findLlamaTtsBinaryInBin() else findLlamaServerBinary()
+        val resolved = if (requireTts) findLlamaTtsBinaryInBin() else findLlamaServerBinary()
+        if (resolved == null && lastBinaryDownloadError == null) {
+            lastBinaryDownloadError = "Downloaded llama.cpp archive did not contain the expected binary."
+        }
+        return resolved
     }
 
     private fun resolveLatestLlamaServerZipUrl(): String? {
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
         val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+        val isArm = arch.contains("aarch64") || arch.contains("arm")
         val patterns = when {
+            os.contains("win") && isArm -> listOf("bin-win-cpu-arm64.zip", "bin-win-cpu-x64.zip")
             os.contains("win") -> listOf("bin-win-cpu-x64.zip", "bin-win-avx2-x64.zip")
-            os.contains("mac") && (arch.contains("aarch64") || arch.contains("arm")) -> listOf("bin-macos-arm64.zip")
+            os.contains("mac") && isArm -> listOf("bin-macos-arm64.zip")
             os.contains("mac") -> listOf("bin-macos-x64.zip")
             os.contains("linux") -> listOf("bin-ubuntu-x64.zip")
             else -> return null
         }
+
+        // 1. Try GitHub API releases/latest
         var apiConn: HttpURLConnection? = null
         try {
             apiConn = URI("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest").toURL().openConnection() as HttpURLConnection
             apiConn.connectTimeout = 8_000
             apiConn.readTimeout = 10_000
-            apiConn.setRequestProperty("User-Agent", "Unciv-LLM/1.4.5")
+            apiConn.setRequestProperty("User-Agent", "Unciv-LLM/1.4.9")
             apiConn.setRequestProperty("Accept", "application/vnd.github+json")
             if (apiConn.responseCode in 200..299) {
                 val json = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -403,46 +418,104 @@ class OnDeviceModelManager(private val modelsDirProvider: () -> File) {
         } finally {
             apiConn?.disconnect()
         }
-        return null
+
+        // 2. Fallback: follow HTML redirect on /releases/latest (avoids GitHub API rate limits)
+        val primarySuffix = patterns.first()
+        var redirConn: HttpURLConnection? = null
+        try {
+            redirConn = URI("https://github.com/ggml-org/llama.cpp/releases/latest").toURL().openConnection() as HttpURLConnection
+            redirConn.connectTimeout = 8_000
+            redirConn.readTimeout = 8_000
+            redirConn.instanceFollowRedirects = false
+            redirConn.setRequestProperty("User-Agent", "Unciv-LLM/1.4.9")
+            val loc = redirConn.getHeaderField("Location").orEmpty()
+            val tag = loc.substringAfterLast("/tag/", "").trim('/')
+            if (tag.startsWith("b") && tag.length in 4..10) {
+                return "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-$primarySuffix"
+            }
+        } catch (_: Exception) {
+        } finally {
+            redirConn?.disconnect()
+        }
+
+        // 3. Verified release fallback (contains llama-server.exe and llama-tts.exe)
+        return "https://github.com/ggml-org/llama.cpp/releases/download/b12931/llama-b12931-$primarySuffix"
     }
 
     private fun downloadStandaloneLlamaServerIfDesktop() {
-        val zipUrl = resolveLatestLlamaServerZipUrl() ?: return
+        lastBinaryDownloadError = null
+        val zipUrl = resolveLatestLlamaServerZipUrl()
+            ?: throw IOException("Unsupported desktop platform for standalone llama.cpp binaries.")
+
+        // Release any Windows file locks held by our own managed llama-server process before updating bin/
+        try {
+            BackgroundLlmRunner.stopManagedProcessSync()
+        } catch (_: Throwable) {
+        }
+
+        val targetDir = binDir()
+        val tempZip = File(targetDir, "llama-bin-download.zip.part")
         val conn = URI(zipUrl).toURL().openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
-        conn.readTimeout = 60_000
+        conn.readTimeout = 120_000
         conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", "Unciv-LLM/1.4.9")
         try {
-            if (conn.responseCode !in 200..299) return
-            val targetDir = binDir()
-            ZipInputStream(conn.inputStream).use { zis ->
-                val buf = ByteArray(32 * 1024)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (!entry.isDirectory) {
-                        val simpleName = File(entry.name).name
-                        if (simpleName.startsWith("llama-server") ||
-                            simpleName.startsWith("llama-tts") ||
-                            simpleName.endsWith(".dll") ||
-                            simpleName.endsWith(".dylib") ||
-                            simpleName.contains(".so")
-                        ) {
-                            val outFile = File(targetDir, simpleName)
-                            FileOutputStream(outFile).use { fos ->
-                                while (true) {
-                                    val r = zis.read(buf)
-                                    if (r < 0) break
-                                    fos.write(buf, 0, r)
-                                }
-                            }
-                            outFile.setExecutable(true)
-                        }
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                throw IOException("GitHub release download failed (HTTP $status) from $zipUrl")
+            }
+            conn.inputStream.use { input ->
+                FileOutputStream(tempZip).use { fos ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r < 0) break
+                        fos.write(buf, 0, r)
                     }
-                    zis.closeEntry()
                 }
             }
         } finally {
             conn.disconnect()
+        }
+
+        try {
+            ZipFile(tempZip).use { zip ->
+                val entries = zip.entries()
+                val buf = ByteArray(64 * 1024)
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val simpleName = File(entry.name).name
+                    val wantFile = simpleName.startsWith("llama-server") ||
+                        simpleName.startsWith("llama-tts") ||
+                        simpleName.endsWith(".dll", ignoreCase = true) ||
+                        simpleName.endsWith(".dylib", ignoreCase = true) ||
+                        simpleName.contains(".so")
+                    if (!wantFile) continue
+
+                    val outFile = File(targetDir, simpleName)
+                    try {
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val r = input.read(buf)
+                                    if (r < 0) break
+                                    fos.write(buf, 0, r)
+                                }
+                            }
+                        }
+                        outFile.setExecutable(true)
+                    } catch (e: IOException) {
+                        // On Windows, an external process may lock an existing DLL; continue so llama-tts.exe still extracts
+                        if (!outFile.isFile || outFile.length() == 0L) {
+                            throw e
+                        }
+                    }
+                }
+            }
+        } finally {
+            tempZip.delete()
         }
     }
 
