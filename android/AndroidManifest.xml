@@ -22,6 +22,7 @@
     -->
     <!-- Cleartext traffic permission solely so users can host their own server without setting up https -->
     <application
+        android:extractNativeLibs="true"
         android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:icon="@mipmap/uncivicon"

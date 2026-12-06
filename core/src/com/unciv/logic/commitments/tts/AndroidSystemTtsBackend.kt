@@ -297,7 +297,31 @@ class AndroidSystemTtsBackend : TtsEngine {
                 pendingUtterances.remove(utteranceId)
                 return false
             }
-            val finished = latch.await(15L, TimeUnit.SECONDS)
+            // Wait up to ~4.5s via listener OR WAV file-size stabilisation
+            var finished = latch.await(1200L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                var prevLen = -1L
+                var stableTicks = 0
+                val deadline = System.currentTimeMillis() + 3_500L
+                while (!cancelled.get() && System.currentTimeMillis() < deadline) {
+                    if (latch.count == 0L) {
+                        finished = true
+                        break
+                    }
+                    val len = if (outFile.isFile) outFile.length() else 0L
+                    if (len > 44L && len == prevLen) {
+                        stableTicks++
+                        if (stableTicks >= 2) {
+                            finished = true
+                            break
+                        }
+                    } else {
+                        stableTicks = 0
+                    }
+                    prevLen = len
+                    Thread.sleep(200L)
+                }
+            }
             pendingUtterances.remove(utteranceId)
             finished && !cancelled.get() && outFile.isFile && outFile.length() > 44L
         } catch (_: Throwable) {
@@ -331,7 +355,27 @@ class AndroidSystemTtsBackend : TtsEngine {
                 pendingUtterances.remove(utteranceId)
                 return false
             }
-            latch.await(20L, TimeUnit.SECONDS)
+            // Wait via isSpeaking() polling + listener so modern Android never stalls on deprecated callbacks
+            val isSpeakingMethod = try { tts.javaClass.getMethod("isSpeaking") } catch (_: Throwable) { null }
+            val startDeadline = System.currentTimeMillis() + 1_500L
+            var sawSpeaking = false
+            while (!cancelled.get() && System.currentTimeMillis() < startDeadline) {
+                if (latch.count == 0L) break
+                val speaking = (isSpeakingMethod?.invoke(tts) as? Boolean) == true
+                if (speaking) {
+                    sawSpeaking = true
+                    break
+                }
+                Thread.sleep(100L)
+            }
+            val endDeadline = System.currentTimeMillis() + 18_000L
+            while (!cancelled.get() && System.currentTimeMillis() < endDeadline) {
+                if (latch.count == 0L) break
+                val speaking = (isSpeakingMethod?.invoke(tts) as? Boolean) == true
+                if (sawSpeaking && !speaking) break
+                if (!sawSpeaking && System.currentTimeMillis() > startDeadline + 2_000L) break
+                Thread.sleep(150L)
+            }
             pendingUtterances.remove(utteranceId)
             true
         } catch (_: Throwable) {

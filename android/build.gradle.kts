@@ -22,6 +22,10 @@ android {
         }
     }
     packaging {
+        jniLibs {
+            // Required so Android extracts libllama_tts.so to nativeLibraryDir with execute permission
+            useLegacyPackaging = true
+        }
         resources.excludes += "META-INF/robovm/ios/robovm.xml"
         // part of kotlinx-coroutines-android, should not go into the apk
         resources.excludes += "DebugProbesKt.bin"

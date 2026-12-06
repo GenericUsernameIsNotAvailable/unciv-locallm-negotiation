@@ -360,35 +360,75 @@ class ChatterboxTurboTtsBackend(
                 return
             }
 
-            // Desktop CLI fallback: invoke `llama-tts` when present alongside models
+            // Bundled native llama-tts engine (Android nativeLibraryDir/libllama_tts.so or Desktop llama-tts)
             val cli = findLlamaTtsBinary()
                 ?: throw IllegalStateException("Neither native TTS JNI nor llama-tts binary is available on this device.")
-            val outWav = File.createTempFile("unciv-tts-", ".wav")
+            val tempDir = resolveWritableTempDir()
+            val outWav = File.createTempFile("unciv-tts-", ".wav", tempDir)
+            val cast = LeaderVoiceCast.resolve(request.voiceProfile)
+            val hasCustomClip = !request.voiceProfile.speakerClipPath.isNullOrBlank() &&
+                File(request.voiceProfile.speakerClipPath).isFile
             try {
                 val cmd = buildList {
                     add(cli.absolutePath)
                     add("-m"); add(mainFile.absolutePath)
                     modelManager.companionFile(spec)?.takeIf { it.isFile }?.let {
-                        add("--mmproj"); add(it.absolutePath)
+                        add("-mm"); add(it.absolutePath)
                     }
-                    request.voiceProfile.speakerClipPath?.takeIf { it.isNotBlank() }?.let {
-                        add("--tts-speaker-file"); add(it)
+                    if (spec.family == TtsModelFamily.Kokoro) {
+                        add("--tts-voice"); add(cast.kokoroVoice)
+                    } else if (spec.supportsZeroShotCloning && hasCustomClip) {
+                        add("--tts-speaker-file"); add(request.voiceProfile.speakerClipPath!!)
                     }
                     add("-t"); add(threads.toString())
                     add("-p"); add(request.text)
                     add("-o"); add(outWav.absolutePath)
                 }
-                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                cli.parentFile?.takeIf { it.isDirectory }?.let { pb.directory(it) }
+                val proc = pb.start()
                 activeProcess = proc
-                val finished = proc.waitFor(rec.sentenceTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                val outputBuf = StringBuilder()
+                val drainThread = Thread({
+                    try {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            val lineBuf = CharArray(1024)
+                            while (true) {
+                                val n = reader.read(lineBuf)
+                                if (n < 0) break
+                                if (outputBuf.length < 2048) {
+                                    outputBuf.append(lineBuf, 0, n)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }, "Unciv-LlamaTts-Drain").apply {
+                    isDaemon = true
+                    start()
+                }
+                val timeoutMs = rec.sentenceTimeoutMs.coerceAtLeast(45_000L)
+                val finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (!finished) {
                     proc.destroyForcibly()
-                    TtsSafetyGuard.recordSynthesisTimeout(rec.sentenceTimeoutMs)
-                    throw IllegalStateException("Local llama-tts timed out after ${rec.sentenceTimeoutMs / 1000L}s")
+                    TtsSafetyGuard.recordSynthesisTimeout(timeoutMs)
+                    throw IllegalStateException("Local llama-tts timed out after ${timeoutMs / 1000L}s")
                 }
+                try { drainThread.join(500L) } catch (_: Throwable) {}
+                val exitCode = proc.exitValue()
                 if (!cancelled.get() && outWav.isFile && outWav.length() > 44L) {
-                    val pcm = decodeWavToPcm16(outWav.readBytes())
+                    val (rawPcm, srcRate) = AndroidSystemTtsBackend.decodeWavWithSampleRate(outWav.readBytes())
+                    val pitchScale = when {
+                        spec.family == TtsModelFamily.Kokoro -> cast.kokoroPitchFactor
+                        hasCustomClip -> 1.0f
+                        else -> cast.singleVoicePitchFactor
+                    }.coerceIn(0.84f, 1.18f)
+                    val effectiveSrcRate = (srcRate * pitchScale).toInt().coerceIn(8_000, 48_000)
+                    val pcm = AndroidSystemTtsBackend.resamplePcm16(rawPcm, effectiveSrcRate, request.sampleRateHz)
                     if (pcm.isNotEmpty()) onPcmChunk(pcm)
+                } else if (!cancelled.get()) {
+                    val snippet = outputBuf.toString().trim().takeLast(180).replace('\n', ' ')
+                    throw IllegalStateException("llama-tts exited ($exitCode) with no audio: $snippet")
                 }
                 onComplete()
             } finally {
@@ -413,19 +453,107 @@ class ChatterboxTurboTtsBackend(
         loadedModelPath = null
     }
 
-    private fun findLlamaTtsBinary(): File? {
+    /** Diagnostic helper for Settings -> AI Models -> Test Local Voice. */
+    fun testLocalNeuralVoice(sampleText: String = "Greetings. Our envoys await your terms."): String {
+        val spec = selectedSpecProvider()
+        if (!modelManager.isDownloaded(spec)) {
+            return "Download '${spec.displayName}' below first."
+        }
+        val cli = findLlamaTtsBinary()
+        if (nativeBridgeProvider() == null && cli == null) {
+            return "Native llama-tts engine not found (Android: reinstall GitHub-built APK; Desktop: download an LLM or place llama-tts in llm-models/bin/)."
+        }
+        var capturedPcm: ShortArray? = null
+        var capturedErr: Throwable? = null
+        val req = TtsRequest(
+            text = sampleText,
+            voiceProfile = LeaderVoiceProfile(leaderKey = "Augustus Caesar", archetype = "regal"),
+            mood = com.unciv.ui.screens.diplomacyscreen.LeaderMoodState.NEUTRAL,
+            expressionLevel = TtsSettings.expressionLevel(),
+            sampleRateHz = TtsAudioPlayer.DEFAULT_SAMPLE_RATE_HZ
+        )
+        synthesise(
+            request = req,
+            onPcmChunk = { pcm -> capturedPcm = pcm },
+            onComplete = {},
+            onError = { err -> capturedErr = err }
+        )
+        capturedErr?.let { err ->
+            return "Local neural TTS failed: ${err.message ?: err.javaClass.simpleName}"
+        }
+        val pcm = capturedPcm
+        if (pcm == null || pcm.isEmpty()) {
+            return "Local neural TTS produced empty audio."
+        }
+        val seconds = pcm.size.toFloat() / req.sampleRateHz.toFloat()
+        try {
+            val audio = com.badlogic.gdx.Gdx.audio
+            val device = audio?.newAudioDevice(req.sampleRateHz, true)
+            if (device != null) {
+                try {
+                    val vol = TtsSettings.volume().coerceIn(0f, 1f)
+                    val scaled = ShortArray(pcm.size) { i ->
+                        (pcm[i] * vol).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    }
+                    device.writeSamples(scaled, 0, scaled.size)
+                } finally {
+                    device.dispose()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return String.format(Locale.ROOT, "Local neural TTS OK: %s (%.1fs audio)", spec.displayName, seconds)
+    }
+
+    private fun resolveWritableTempDir(): File {
+        try {
+            val app = com.badlogic.gdx.Gdx.app
+            if (app != null) {
+                val ctxClass = Class.forName("android.content.Context")
+                val rawCtx = if (ctxClass.isInstance(app)) app else app.javaClass.getMethod("getContext").invoke(app)
+                val cacheDir = rawCtx?.javaClass?.getMethod("getCacheDir")?.invoke(rawCtx) as? File
+                if (cacheDir != null && (cacheDir.isDirectory || cacheDir.mkdirs())) {
+                    return cacheDir
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return modelManager.ttsModelsDir().apply { mkdirs() }
+    }
+
+    private fun findAndroidNativeLibraryDir(): File? = try {
+        val app = com.badlogic.gdx.Gdx.app ?: return null
+        val ctxClass = Class.forName("android.content.Context")
+        val rawCtx = if (ctxClass.isInstance(app)) app else app.javaClass.getMethod("getContext").invoke(app)
+        val appInfo = rawCtx?.javaClass?.getMethod("getApplicationInfo")?.invoke(rawCtx)
+        val dirPath = appInfo?.javaClass?.getField("nativeLibraryDir")?.get(appInfo) as? String
+        dirPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isDirectory }
+    } catch (_: Throwable) {
+        null
+    }
+
+    internal fun findLlamaTtsBinary(): File? {
+        // 1. Android APK nativeLibraryDir (libllama_tts.so extracted with +x)
+        findAndroidNativeLibraryDir()?.let { nativeDir ->
+            val androidBin = File(nativeDir, "libllama_tts.so")
+            if (androidBin.isFile && androidBin.length() > 10_000L) return androidBin
+        }
+        // 2. Desktop bundled locations
         val names = listOf("llama-tts", "llama-tts.exe")
+        val baseDir = modelManager.ttsModelsDir().parentFile
         val searchDirs = listOfNotNull(
             modelManager.ttsModelsDir(),
-            modelManager.ttsModelsDir().parentFile
+            baseDir?.let { File(it, "bin") },
+            baseDir
         )
         for (dir in searchDirs) {
             for (name in names) {
                 val f = File(dir, name)
-                if (f.isFile) return f
+                if (f.isFile && f.length() > 10_000L) return f
             }
         }
-        return null
+        return com.unciv.logic.commitments.llm.BackgroundLlmRunner.findExecutableOnPath("llama-tts")
+            ?: com.unciv.logic.commitments.llm.BackgroundLlmRunner.findExecutableOnPath("llama-tts.exe")
     }
 
     companion object {

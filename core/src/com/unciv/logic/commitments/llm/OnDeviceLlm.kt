@@ -346,20 +346,51 @@ class OnDeviceModelManager(private val modelsDirProvider: () -> File) {
         }
     }
 
-    private fun downloadStandaloneLlamaServerIfDesktop() {
+    internal fun ensureStandaloneLlamaServerIfDesktop(): File? {
+        findLlamaServerBinary()?.let { return it }
+        try {
+            downloadStandaloneLlamaServerIfDesktop()
+        } catch (_: Exception) {
+            return null
+        }
+        return findLlamaServerBinary()
+    }
+
+    private fun resolveLatestLlamaServerZipUrl(): String? {
         val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
         val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
-        val zipUrl = when {
-            os.contains("win") ->
-                "https://github.com/ggml-org/llama.cpp/releases/download/b5092/llama-b5092-bin-win-avx2-x64.zip"
-            os.contains("mac") && (arch.contains("aarch64") || arch.contains("arm")) ->
-                "https://github.com/ggml-org/llama.cpp/releases/download/b5092/llama-b5092-bin-macos-arm64.zip"
-            os.contains("mac") ->
-                "https://github.com/ggml-org/llama.cpp/releases/download/b5092/llama-b5092-bin-macos-x64.zip"
-            os.contains("linux") ->
-                "https://github.com/ggml-org/llama.cpp/releases/download/b5092/llama-b5092-bin-ubuntu-x64.zip"
-            else -> return
+        val patterns = when {
+            os.contains("win") -> listOf("bin-win-cpu-x64.zip", "bin-win-avx2-x64.zip")
+            os.contains("mac") && (arch.contains("aarch64") || arch.contains("arm")) -> listOf("bin-macos-arm64.zip")
+            os.contains("mac") -> listOf("bin-macos-x64.zip")
+            os.contains("linux") -> listOf("bin-ubuntu-x64.zip")
+            else -> return null
         }
+        var apiConn: HttpURLConnection? = null
+        try {
+            apiConn = URI("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest").toURL().openConnection() as HttpURLConnection
+            apiConn.connectTimeout = 8_000
+            apiConn.readTimeout = 10_000
+            apiConn.setRequestProperty("User-Agent", "Unciv-LLM/1.4.5")
+            apiConn.setRequestProperty("Accept", "application/vnd.github+json")
+            if (apiConn.responseCode in 200..299) {
+                val json = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val urls = Regex("\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"").findAll(json)
+                    .map { it.groupValues[1] }
+                    .toList()
+                for (suffix in patterns) {
+                    urls.firstOrNull { it.endsWith(suffix, ignoreCase = true) }?.let { return it }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            apiConn?.disconnect()
+        }
+        return null
+    }
+
+    private fun downloadStandaloneLlamaServerIfDesktop() {
+        val zipUrl = resolveLatestLlamaServerZipUrl() ?: return
         val conn = URI(zipUrl).toURL().openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 60_000
@@ -374,6 +405,7 @@ class OnDeviceModelManager(private val modelsDirProvider: () -> File) {
                     if (!entry.isDirectory) {
                         val simpleName = File(entry.name).name
                         if (simpleName.startsWith("llama-server") ||
+                            simpleName.startsWith("llama-tts") ||
                             simpleName.endsWith(".dll") ||
                             simpleName.endsWith(".dylib") ||
                             simpleName.contains(".so")
@@ -477,7 +509,9 @@ object BackgroundLlmRunner {
         }
 
         // 1. Prefer standalone self-contained GGUF + llama-server in llm-models/ if both are downloaded
+        val isRealEnv = testEndpointProbe == null && testProcessSpawner == null
         val llamaBin = modelManager.findLlamaServerBinary()
+            ?: if (isRealEnv && modelManager.isDownloaded(spec)) modelManager.ensureStandaloneLlamaServerIfDesktop() else null
         if (llamaBin != null && modelManager.isDownloaded(spec)) {
             if (isEndpointAlive(STANDALONE_GGUF_URL)) {
                 activeManagedUrl = STANDALONE_GGUF_URL
@@ -551,25 +585,44 @@ object BackgroundLlmRunner {
             return
         }
         val served = listServedModels(baseUrl)
-        val exactMatch = served.firstOrNull {
+        val chatModels = served.filterNot { isEmbeddingOrRerankModel(it) }
+        val exactMatch = chatModels.firstOrNull {
             it.equals(requestedTag, ignoreCase = true) ||
                 it.startsWith("$requestedTag:", ignoreCase = true)
         }
+        val familyPrefix = requestedTag.substringBefore(':').lowercase(Locale.ROOT)
+        val familyMatch = if (exactMatch == null && familyPrefix.length >= 4) {
+            chatModels.firstOrNull { it.lowercase(Locale.ROOT).startsWith(familyPrefix) }
+        } else null
         when {
             exactMatch != null -> {
                 activeResolvedModelName = exactMatch
                 activeManagedLabel = "Local Server ($exactMatch — ready)"
             }
-            served.isNotEmpty() -> {
-                val fallback = served.first()
+            familyMatch != null -> {
+                activeResolvedModelName = familyMatch
+                activeManagedLabel = "Local Server ($familyMatch — ready)"
+            }
+            chatModels.isNotEmpty() -> {
+                val fallback = chatModels.first()
                 activeResolvedModelName = fallback
                 activeManagedLabel = "Local Server ($fallback — ready; '$requestedTag' not installed)"
             }
             else -> {
                 activeResolvedModelName = null
-                activeManagedLabel = "Local server awake, but no models installed — download a model in AI Model Setup"
+                activeManagedLabel = "Local server has no chat models — download a GGUF in AI Model Setup or run 'ollama pull $requestedTag'"
             }
         }
+    }
+
+    private fun isEmbeddingOrRerankModel(modelId: String): Boolean {
+        val lower = modelId.lowercase(Locale.ROOT)
+        return lower.contains("embed") ||
+            lower.contains("rerank") ||
+            lower.startsWith("bge-") ||
+            lower.startsWith("e5-") ||
+            lower.contains("minilm") ||
+            lower.contains("mxbai")
     }
 
     /** Queries OpenAI-compatible `GET {baseUrl}/models` and returns installed model IDs. */

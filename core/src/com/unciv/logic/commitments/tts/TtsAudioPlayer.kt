@@ -41,6 +41,7 @@ class TtsAudioPlayer(
     @Volatile private var activeAudioDevice: AudioDevice? = null
     @Volatile private var streamedCursor = 0
     @Volatile private var firstSentenceQueued = false
+    @Volatile private var lastErrorNotice: String? = null
 
     val isMuted: Boolean get() = muted.get()
     val isSpeaking: Boolean get() = speakingNow.get()
@@ -61,6 +62,7 @@ class TtsAudioPlayer(
 
     /** Resets the per-turn sentence-streaming cursor when a new LLM turn starts. */
     fun beginNewTurn() {
+        lastErrorNotice = null
         stopAndFlush()
         streamedCursor = 0
         firstSentenceQueued = false
@@ -207,7 +209,7 @@ class TtsAudioPlayer(
             } finally {
                 speakingNow.set(false)
                 onAmplitude(0f)
-                onStatusChanged(TtsSafetyGuard.statusNotice)
+                onStatusChanged(lastErrorNotice ?: TtsSafetyGuard.statusNotice)
                 workerRunning.set(false)
                 if (queue.isNotEmpty()) ensureWorkerStarted()
             }
@@ -250,7 +252,9 @@ class TtsAudioPlayer(
                 }
             },
             onError = { err ->
-                onStatusChanged(TtsSafetyGuard.statusNotice ?: "Voice unavailable: ${err.message?.take(60) ?: "error"}")
+                val notice = TtsSafetyGuard.statusNotice ?: "Voice unavailable: ${err.message?.take(60) ?: "error"}"
+                lastErrorNotice = notice
+                onStatusChanged(notice)
             }
         )
     }

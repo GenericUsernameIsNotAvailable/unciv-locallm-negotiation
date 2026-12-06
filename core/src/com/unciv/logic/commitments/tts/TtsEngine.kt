@@ -45,7 +45,9 @@ enum class TtsQuantisationTier(val id: String, val displayLabel: String, val app
 
 /** Architectural family of a local TTS model pack. */
 enum class TtsModelFamily {
+    Kokoro,
     ChatterboxTurbo,
+    Qwen3Tts,
     PocketTts,
     CustomLocal
 }
@@ -75,12 +77,30 @@ data class TtsModelSpec(
 ) {
     companion object {
         const val DEFAULT_MODEL_ID = "chatterbox-turbo-q4"
+        const val KOKORO_MODEL_ID = "kokoro-82m"
         const val POCKET_TTS_MODEL_ID = "pocket-tts-q4"
+        const val QWEN3_TTS_MODEL_ID = "qwen3-tts-1.7b-q4"
 
         val CATALOG: List<TtsModelSpec> = listOf(
             TtsModelSpec(
+                id = KOKORO_MODEL_ID,
+                displayName = "Kokoro 82M (Lightweight Multi-Voice — Recommended)",
+                family = TtsModelFamily.Kokoro,
+                fileName = "Kokoro-82M-F32.gguf",
+                companionFileName = "mmproj-Kokoro-82M-F16.gguf",
+                approxSizeMb = 270,
+                recommendedRamGb = 4,
+                downloadUrl = "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/main/Kokoro-82M-F32.gguf",
+                companionDownloadUrl = "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/main/mmproj-Kokoro-82M-F16.gguf",
+                supportsParalinguisticCues = false,
+                supportsZeroShotCloning = false,
+                isLightweightMobile = true,
+                bestFor = "All devices (4 GB+ RAM): ultra-fast CPU synthesis with 28 built-in distinct English voices mapped across all 33 leaders",
+                caveat = "Lightweight (~270 MB total); uses preset neural voices rather than custom .wav cloning"
+            ),
+            TtsModelSpec(
                 id = DEFAULT_MODEL_ID,
-                displayName = "Chatterbox Turbo 350M (Q8_0)",
+                displayName = "Chatterbox Turbo 350M (Q8_0 — Mid-Weight Expressive)",
                 family = TtsModelFamily.ChatterboxTurbo,
                 fileName = "chatterbox-turbo-Q8_0.gguf",
                 companionFileName = "mmproj-chatterbox-turbo-F16.gguf",
@@ -90,12 +110,12 @@ data class TtsModelSpec(
                 companionDownloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/mmproj-chatterbox-turbo-F16.gguf",
                 supportsParalinguisticCues = true,
                 supportsZeroShotCloning = true,
-                bestFor = "Default expressive acting: natural emphasis, zero-shot voice cloning, and [sigh]/[chuckle] cues",
-                caveat = "Downloads model + audio projector (~1.04 GB total); requires 8 GB+ RAM on mobile"
+                bestFor = "Expressive acting ([sigh]/[chuckle] cues) and zero-shot voice cloning on 8 GB+ phones & Desktop",
+                caveat = "Downloads model + audio projector (~1.04 GB total); drop per-leader .wav clips in voices/ for cloned voices"
             ),
             TtsModelSpec(
                 id = "chatterbox-turbo-bf16",
-                displayName = "Chatterbox Turbo 350M (BF16)",
+                displayName = "Chatterbox Turbo 350M (BF16 — Heavyweight)",
                 family = TtsModelFamily.ChatterboxTurbo,
                 fileName = "chatterbox-turbo-BF16.gguf",
                 companionFileName = "mmproj-chatterbox-turbo-F16.gguf",
@@ -105,30 +125,39 @@ data class TtsModelSpec(
                 companionDownloadUrl = "https://huggingface.co/ggml-org/chatterbox-turbo-GGUF/resolve/main/mmproj-chatterbox-turbo-F16.gguf",
                 supportsParalinguisticCues = true,
                 supportsZeroShotCloning = true,
-                bestFor = "Full 16-bit vocal fidelity for Desktop and 12 GB+ flagship devices",
-                caveat = "Largest ~1.43 GB download; not recommended for mid-range phones"
+                bestFor = "Full 16-bit expressive fidelity for Desktop and 12 GB+ flagship phones",
+                caveat = "Heavy ~1.43 GB download; slower on mid-range mobile CPUs"
             ),
             TtsModelSpec(
-                id = POCKET_TTS_MODEL_ID,
-                displayName = "PocketTTS English (Q4_K, Ultra-Light Mobile)",
-                family = TtsModelFamily.PocketTts,
-                fileName = "pocket-tts-english-q4_k.gguf",
-                approxSizeMb = 73,
-                recommendedRamGb = 4,
-                downloadUrl = "https://huggingface.co/cstr/pocket-tts-GGUF/resolve/main/pocket-tts-english-q4_k.gguf",
+                id = QWEN3_TTS_MODEL_ID,
+                displayName = "Qwen3-TTS 1.7B (Q4_K_M — Flagship Heavyweight)",
+                family = TtsModelFamily.Qwen3Tts,
+                fileName = "Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf",
+                companionFileName = "mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+                approxSizeMb = 1490,
+                recommendedRamGb = 12,
+                downloadUrl = "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/main/Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf",
+                companionDownloadUrl = "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/main/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
                 supportsParalinguisticCues = false,
                 supportsZeroShotCloning = true,
-                isLightweightMobile = true,
-                bestFor = "Low-RAM phones (4-6 GB) that cannot run Chatterbox Turbo locally",
-                caveat = "Single ~73 MB GGUF (CC-BY-4.0); fast on CPU but less expressive than Chatterbox/Orpheus"
+                bestFor = "Flagship 1.7B multilingual neural TTS with zero-shot voice cloning for Desktop & 12 GB+ devices",
+                caveat = "Heaviest ~1.49 GB download; recommended with custom per-leader reference clips in voices/"
             )
         )
 
-        fun byIdOrDefault(id: String?): TtsModelSpec =
-            CATALOG.firstOrNull {
-                it.id.equals(id?.trim(), ignoreCase = true) ||
-                    it.fileName.equals(id?.trim(), ignoreCase = true)
+        fun byIdOrDefault(id: String?): TtsModelSpec {
+            val trimmed = id?.trim().orEmpty()
+            if (trimmed.equals(POCKET_TTS_MODEL_ID, ignoreCase = true)) {
+                return CATALOG.first { it.id == KOKORO_MODEL_ID }
+            }
+            if (trimmed.equals("chatterbox-turbo-q8", ignoreCase = true)) {
+                return CATALOG.first { it.id == DEFAULT_MODEL_ID }
+            }
+            return CATALOG.firstOrNull {
+                it.id.equals(trimmed, ignoreCase = true) ||
+                    it.fileName.equals(trimmed, ignoreCase = true)
             } ?: CATALOG.first()
+        }
 
         fun customSpecForFile(file: File): TtsModelSpec {
             val sizeMb = (file.length() / (1024L * 1024L)).toInt().coerceAtLeast(1)
@@ -412,10 +441,10 @@ object TtsSettings {
 
     fun defaultModelIdForHardware(): String {
         val rec = PlatformHardwareProfile.currentRecommendation()
-        return if (rec.tier == TtsHardwareTier.Desktop && rec.defaultQuantisation == "Q8_0") {
-            "chatterbox-turbo-q8"
-        } else {
-            TtsModelSpec.DEFAULT_MODEL_ID
+        return when {
+            rec.tier == TtsHardwareTier.ConstrainedMobile -> TtsModelSpec.KOKORO_MODEL_ID
+            rec.tier == TtsHardwareTier.Desktop && rec.defaultQuantisation == "Q8_0" -> TtsModelSpec.DEFAULT_MODEL_ID
+            else -> TtsModelSpec.KOKORO_MODEL_ID
         }
     }
 

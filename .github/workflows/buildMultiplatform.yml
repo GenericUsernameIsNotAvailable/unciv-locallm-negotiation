@@ -64,7 +64,30 @@ jobs:
           cmake --build /tmp/build-android-arm64 --target unciv_llama -j 4
           mkdir -p android/libs/arm64-v8a
           cp /tmp/build-android-arm64/libunciv_llama.so android/libs/arm64-v8a/libunciv_llama.so
-          ls -lh android/libs/arm64-v8a/libunciv_llama.so
+
+          echo "Building On-Device Neural TTS Engine (llama-tts -> libllama_tts.so for arm64-v8a)..."
+          cmake -S /tmp/llama.cpp -B /tmp/build-llama-tts-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_SERVER=OFF \
+            -DLLAMA_CURL=OFF \
+            -DGGML_OPENMP=OFF
+          cmake --build /tmp/build-llama-tts-arm64 --target llama-tts -j 4
+          TTS_BIN=$(find /tmp/build-llama-tts-arm64 -type f -name "llama-tts" | head -1)
+          if [ -z "$TTS_BIN" ]; then
+            echo "::error::Failed to locate compiled llama-tts binary!"
+            exit 1
+          fi
+          cp "$TTS_BIN" android/libs/arm64-v8a/libllama_tts.so
+          chmod +x android/libs/arm64-v8a/libllama_tts.so
+          ls -lh android/libs/arm64-v8a/libunciv_llama.so android/libs/arm64-v8a/libllama_tts.so
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
@@ -80,6 +103,7 @@ jobs:
           ./gradlew :android:bundleRelease
           APK=$(find android/build/outputs/apk/debug -name "*.apk" | head -1)
           unzip -l "$APK" | grep "lib/arm64-v8a/libunciv_llama.so"
+          unzip -l "$APK" | grep "lib/arm64-v8a/libllama_tts.so"
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4.6.2

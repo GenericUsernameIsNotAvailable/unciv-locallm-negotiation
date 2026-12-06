@@ -556,6 +556,38 @@ internal class AiModelsTab(
             }).colspan(2).left().padBottom(6f).row()
         }
 
+                // Local Neural TTS Status & Test (when LocalChatterbox selected)
+        if (currentBackend == TtsBackendType.LocalChatterbox) {
+            val neuralBackend = com.unciv.logic.commitments.tts.ChatterboxTurboTtsBackend(ttsModelManager)
+            val engineReady = neuralBackend.findLlamaTtsBinary() != null ||
+                com.unciv.logic.commitments.tts.JniTtsBridge.isNativeLibraryAvailable
+            val localNotice = if (engineReady) {
+                "On-device neural TTS engine (llama-tts) is bundled and ready. Download Kokoro 82M (lightweight, 28 built-in leader voices) or Chatterbox/Qwen3-TTS (heavyweight) below, then tap Test Local Voice."
+            } else {
+                "On-device llama-tts binary not found yet (Android: install the GitHub-built APK; Desktop: download an LLM model to auto-fetch llama-tts)."
+            }
+            card.add(localNotice.toLabel(if (engineReady) Color.LIME else Color.GOLD, 12).apply { wrap = true })
+                .colspan(2).width(CARD_WIDTH - 24f).left().padBottom(4f).row()
+            card.add("Test Local Voice".toTextButton().apply {
+                onClick {
+                    disable()
+                    setText("Synthesising...")
+                    ttsStatusLabel.color = Color.CYAN
+                    ttsStatusLabel.setText("Synthesising test line with on-device neural TTS (first run may take 5-15s)...")
+                    Concurrency.run("Test Local TTS") {
+                        val msg = com.unciv.logic.commitments.tts.ChatterboxTurboTtsBackend(ttsModelManager)
+                            .testLocalNeuralVoice()
+                        launchOnGLThread {
+                            enable()
+                            setText("Test Local Voice")
+                            ttsStatusLabel.color = if (msg.contains("OK")) Color.LIME else Color.SALMON
+                            ttsStatusLabel.setText(msg)
+                        }
+                    }
+                }
+            }).colspan(2).left().padBottom(6f).row()
+        }
+
                 // HTTP / LAN Server Config (when HttpServer selected)
         if (currentBackend == TtsBackendType.HttpServer) {
             card.add("LAN / Local TTS Server URL (Orpheus / Chatterbox / OpenAI /v1/audio/speech):".toLabel(Color.SKY, 13)).colspan(2).left().row()
@@ -619,8 +651,9 @@ internal class AiModelsTab(
             }
             val badge = buildString {
                 if (isSel) append("[ACTIVE] ")
-                if (spec.id == TtsModelSpec.DEFAULT_MODEL_ID) append("[DEFAULT] ")
-                if (spec.isLightweightMobile) append("[MOBILE LITE] ")
+                if (spec.id == TtsModelSpec.KOKORO_MODEL_ID) append("[LIGHTWEIGHT] ")
+                if (spec.id == TtsModelSpec.DEFAULT_MODEL_ID) append("[MID-WEIGHT] ")
+                if (spec.recommendedRamGb >= 12) append("[HEAVYWEIGHT] ")
             }
             card.add("$badge${spec.displayName}  (~$sizeStr | ${spec.recommendedRamGb} GB+ RAM)".toLabel(titleColor, 13).apply { wrap = true })
                 .colspan(2).width(CARD_WIDTH - 24f).left().row()
