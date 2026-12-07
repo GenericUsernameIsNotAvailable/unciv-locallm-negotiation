@@ -102,6 +102,7 @@ class DiplomacyScreen(
         setScrollingDisabled(true, false)
     }
     private var portraitDrawerOpen: Boolean = false
+    private var showingAlliances: Boolean = false
 
     internal fun isPortraitLayout(): Boolean = stage.height > stage.width
 
@@ -109,7 +110,7 @@ class DiplomacyScreen(
         if (isPortraitLayout()) 58f else 0f
 
     private fun isShowingOverview(): Boolean =
-        currentSelectedCiv == null && activeChatCiv == null
+        currentSelectedCiv == null && activeChatCiv == null && !showingAlliances
 
     private fun isPortraitChat(): Boolean =
         isPortraitLayout() || isShowingOverview()
@@ -179,12 +180,62 @@ class DiplomacyScreen(
         val barBg = skinStrings.getUiBackground("General/Border", tintColor = Color(0.07f, 0.09f, 0.15f, 0.96f))
         portraitNavBar.background = barBg
         portraitNavBar.clearChildren()
-        portraitNavBar.add(portraitLeadersBtn).padLeft(6f).padRight(8f)
-        portraitNavBar.add(portraitCurrentCivLabel).left().expandX()
+        val navWidth = stage.width.coerceAtLeast(300f)
+        val selectedId = (activeChatCiv ?: currentSelectedCiv)?.civID
+        val currentTurn = viewingCiv.gameInfo.turns
+
+        // Horizontally scrollable leader strip so players can switch leaders while the keyboard is open
+        val portraitLeaderStrip = Table().apply { left(); defaults().padRight(4f) }
+        if (viewingCiv.gameInfo.gameParameters.multiNationAlliances) {
+            val due = viewingCiv.gameInfo.alliances.any { it.isMember(viewingCiv.civName) && it.isSummitDue(viewingCiv.gameInfo.turns) }
+            val aTint = if (showingAlliances || due) Color(0.28f, 0.24f, 0.10f, 0.98f) else Color(0.14f, 0.20f, 0.34f, 0.95f)
+            val aChip = Table().apply {
+                background = skinStrings.getUiBackground("General/Border", tintColor = aTint)
+                pad(3f, 8f, 3f, 8f)
+                add((if (due) "Summit!" else "Alliances").toLabel(fontColor = Color.GOLD, fontSize = 13, hideIcons = true))
+                onClick {
+                    portraitDrawerOpen = false
+                    showAlliances()
+                }
+            }
+            portraitLeaderStrip.add(aChip).height(40f)
+        }
+        for (civ in viewingCiv.diplomacyFunctions.getKnownCivsSorted()) {
+            val isCurrent = civ.civID == selectedId
+            val isWar = civ.isAtWarWith(viewingCiv)
+            val hasDeal = ChatStore.hasAnyPendingDealFor("${civ.civID}>${viewingCiv.civID}", currentTurn)
+            val chipTint = when {
+                isCurrent -> Color(0.22f, 0.34f, 0.54f, 0.98f)
+                isWar -> Color(0.32f, 0.12f, 0.12f, 0.95f)
+                hasDeal -> Color(0.26f, 0.22f, 0.10f, 0.95f)
+                else -> Color(0.11f, 0.14f, 0.22f, 0.92f)
+            }
+            val chip = Table().apply {
+                background = skinStrings.getUiBackground("General/Border", tintColor = chipTint)
+                pad(3f, 6f, 3f, 6f)
+                add(ImageGetter.getNationPortrait(civ.nation, 28f)).size(28f).padRight(4f)
+                add(civ.civName.take(9).toLabel(fontColor = if (isCurrent) Color.GOLD else Color.WHITE, fontSize = 13, hideIcons = true))
+                onClick {
+                    portraitDrawerOpen = false
+                    val stayInChat = activeChatCiv != null && civ.isMajorCiv && civ.isAI()
+                    updateLeftSideTable(civ)
+                    if (stayInChat) setChat(civ) else updateRightSide(civ)
+                    refreshPortraitNavBar()
+                }
+            }
+            portraitLeaderStrip.add(chip).height(40f)
+        }
+        val stripScroll = com.badlogic.gdx.scenes.scene2d.ui.ScrollPane(portraitLeaderStrip, skin).apply {
+            setScrollingDisabled(false, true)
+            setFadeScrollBars(true)
+        }
+        val stripWidth = (navWidth - 110f - (closeButtonSize + closeButtonPad * 2f)).coerceAtLeast(120f)
+
+        portraitNavBar.add(portraitLeadersBtn).padLeft(4f).padRight(6f)
+        portraitNavBar.add(stripScroll).width(stripWidth).height(44f).left().expandX()
         // Reserve space on the right for the floating close button (X)
         portraitNavBar.add().width(closeButtonSize + closeButtonPad * 2f)
 
-        val navWidth = stage.width.coerceAtLeast(300f)
         portraitNavContainer.add(portraitNavBar).width(navWidth).height(54f).left().row()
 
         if (portraitDrawerOpen) {
@@ -217,6 +268,15 @@ class DiplomacyScreen(
             }
         }
         portraitDrawerList.add(allNationsBtn).width(rowWidth).left().padBottom(6f).row()
+        if (viewingCiv.gameInfo.gameParameters.multiNationAlliances) {
+            val alliancesDrawerBtn = "Multi-Nation Alliances & Summits".toTextButton().apply {
+                onClick {
+                    portraitDrawerOpen = false
+                    showAlliances()
+                }
+            }
+            portraitDrawerList.add(alliancesDrawerBtn).width(rowWidth).left().padBottom(6f).row()
+        }
         for (civ in viewingCiv.diplomacyFunctions.getKnownCivsSorted()) {
             val leader = civ.nation.leaderName.ifEmpty { civ.civName }
             val pairKey = "${civ.civID}>${viewingCiv.civID}"
@@ -341,6 +401,12 @@ class DiplomacyScreen(
 
     internal fun updateLeftSideTable(selectCiv: Civilization?) {
         leftSideTable.clear()
+        if (viewingCiv.gameInfo.gameParameters.multiNationAlliances) {
+            val sideAlliancesBtn = "Alliances".toTextButton().apply {
+                onClick { showAlliances() }
+            }
+            leftSideTable.add(sideAlliancesBtn).padBottom(10f).growX().row()
+        }
         leftSideTable.add().padBottom(closeButtonPad).row()  // no default pad, and make distance of first civ to top same as for the close button
         val overviewBtn = "All Nations".toTextButton().apply {
             onClick { showNationsOverview() }
@@ -425,7 +491,23 @@ class DiplomacyScreen(
      * Responsive Hall of Nations gallery shown when DiplomacyScreen opens with no civ pre-selected.
      * Uses the full screen cleanly on Desktop, Mobile landscape, and Mobile portrait.
      */
+    internal fun showAlliances(selectedAllianceId: String? = null) {
+        if (!viewingCiv.gameInfo.gameParameters.multiNationAlliances) return
+        showingAlliances = true
+        currentSelectedCiv = null
+        activeChatCiv = null
+        com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
+        applyPortraitSplitState()
+        applyLoreBackdrop(null)
+        rightSideTable.clear()
+        rightSideTable.top()
+        val summitTable = AllianceSummitTable(this, selectedAllianceId)
+        rightSideTable.add(summitTable).padTop(portraitTopBarHeight()).grow()
+        refreshPortraitNavBar()
+    }
+
     internal fun showNationsOverview() {
+        showingAlliances = false
         currentSelectedCiv = null
         activeChatCiv = null
         com.unciv.logic.negotiation.PlatformLlm.applyChatOrientation(inChat = false)
@@ -474,7 +556,16 @@ class DiplomacyScreen(
             if (majorCivs.isNotEmpty()) {
                 val actualCols = cols.coerceAtMost(majorCivs.size).coerceAtLeast(1)
                 val cardWidth = ((availWidth - (actualCols + 1) * 14f) / actualCols).coerceIn(240f, 360f)
-                if (cityStates.isNotEmpty()) {
+                if (viewingCiv.gameInfo.gameParameters.multiNationAlliances) {
+                val activeCount = viewingCiv.gameInfo.alliances.size
+                val due = viewingCiv.gameInfo.alliances.any { it.isMember(viewingCiv.civName) && it.isSummitDue(viewingCiv.gameInfo.turns) }
+                val btnText = if (due) "Multi-Nation Alliances â€” SUMMIT DUE! ($activeCount)" else "Multi-Nation Alliances & Summits ($activeCount)"
+                val allianceOverviewBtn = btnText.toTextButton().apply {
+                    onClick { showAlliances() }
+                }
+                root.add(allianceOverviewBtn).padTop(8f).padBottom(10f).center().row()
+            }
+            if (cityStates.isNotEmpty()) {
                     root.add("Major Civilizations".toLabel(fontColor = Color.GOLD, fontSize = 18))
                         .left().padTop(4f).row()
                 }
@@ -486,6 +577,15 @@ class DiplomacyScreen(
                 root.add(majorGrid).center().row()
             }
 
+            if (viewingCiv.gameInfo.gameParameters.multiNationAlliances) {
+                val activeCount = viewingCiv.gameInfo.alliances.size
+                val due = viewingCiv.gameInfo.alliances.any { it.isMember(viewingCiv.civName) && it.isSummitDue(viewingCiv.gameInfo.turns) }
+                val btnText = if (due) "Multi-Nation Alliances â€” SUMMIT DUE! ($activeCount)" else "Multi-Nation Alliances & Summits ($activeCount)"
+                val allianceOverviewBtn = btnText.toTextButton().apply {
+                    onClick { showAlliances() }
+                }
+                root.add(allianceOverviewBtn).padTop(8f).padBottom(10f).center().row()
+            }
             if (cityStates.isNotEmpty()) {
                 val csCols = (cols + if (!isPortraitLayout() && availWidth >= 1060f) 1 else 0)
                     .coerceAtMost(cityStates.size)
@@ -649,6 +749,7 @@ class DiplomacyScreen(
     }
 
     internal fun updateRightSide(otherCiv: Civilization) {
+        showingAlliances = false
         currentSelectedCiv = otherCiv
         exitChatModeIfActive()
         applyLoreBackdrop(otherCiv)
@@ -670,6 +771,7 @@ class DiplomacyScreen(
     /** Opens a text conversation with an AI leader, see [ChatTable]. */
     internal fun setChat(otherCiv: Civilization): ChatTable {
         currentSelectedCiv = otherCiv
+        showingAlliances = false
         activeChatCiv = otherCiv
         applyPortraitSplitState()
         applyLoreBackdrop(otherCiv)
@@ -682,6 +784,7 @@ class DiplomacyScreen(
     }
 
     internal fun setTrade(otherCiv: Civilization): TradeTable {
+        showingAlliances = false
         currentSelectedCiv = otherCiv
         exitChatModeIfActive()
         applyLoreBackdrop(otherCiv)

@@ -133,6 +133,7 @@ class GameOptionsTable(
             it.addOneCityChallengeCheckbox()
             it.addNuclearWeaponsCheckbox()
             it.addEnableEspionageCheckbox()
+            it.addMultiNationAlliancesCheckbox()
             it.addNoStartBiasCheckbox()
             it.addRandomPlayersCheckbox()
             it.addRandomCityStatesCheckbox()
@@ -173,6 +174,10 @@ class GameOptionsTable(
         add(checkbox).colspan(2).row()
         return checkbox
     }
+
+    private fun Table.addMultiNationAlliancesCheckbox() =
+            addCheckbox("Multi-Nation Alliances", gameParameters.multiNationAlliances)
+            { gameParameters.multiNationAlliances = it }
 
     private fun Table.addNoCityRazingCheckbox() =
             addCheckbox("No City Razing", gameParameters.noCityRazing)

@@ -35,6 +35,7 @@
         android:theme="@style/GdxTheme" >
         <activity
             android:name="com.unciv.app.AndroidLauncher"
+            android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask"
             android:exported="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize">

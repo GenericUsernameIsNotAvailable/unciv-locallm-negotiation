@@ -30,6 +30,7 @@ class GameParameters : IsPartOfGameInfoSerialization { // Default values are the
     var godMode = false
     var nuclearWeaponsEnabled = true
     var espionageEnabled = false
+    var multiNationAlliances = true
     var noStartBias = false
     var shufflePlayerOrder = false
 
@@ -91,6 +92,7 @@ class GameParameters : IsPartOfGameInfoSerialization { // Default values are the
         // godMode intentionally reset on clone
         parameters.nuclearWeaponsEnabled = nuclearWeaponsEnabled
         parameters.espionageEnabled = espionageEnabled
+        parameters.multiNationAlliances = multiNationAlliances
         parameters.noStartBias = noStartBias
         parameters.shufflePlayerOrder = shufflePlayerOrder
         parameters.victoryTypes = ArrayList(victoryTypes)

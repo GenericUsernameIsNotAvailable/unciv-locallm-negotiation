@@ -116,6 +116,7 @@ class GameInfo : IsPartOfGameInfoSerialization, HasGameInfoSerializationVersion 
     var negotiationData = ""
     /** Saved transcripts and manipulation memory for leader chats, see [NegotiationSystem]. */
     var chatData = ""
+    var alliances: ArrayList<com.unciv.logic.negotiation.DiplomaticAlliance> = ArrayList()
     var oneMoreTurnMode = false
     var currentPlayer = ""
     var currentTurnStartTime = Clock.System.now().toEpochMilliseconds()
@@ -214,6 +215,7 @@ class GameInfo : IsPartOfGameInfoSerialization, HasGameInfoSerializationVersion 
         toReturn.currentTurnStartTime = currentTurnStartTime
         toReturn.turns = turns
         toReturn.negotiationData = negotiationData
+        toReturn.alliances = ArrayList(alliances)
         toReturn.chatData = chatData
         toReturn.difficulty = difficulty
         toReturn.gameParameters = gameParameters
@@ -411,6 +413,20 @@ class GameInfo : IsPartOfGameInfoSerialization, HasGameInfoSerializationVersion 
                 recordRankingStats()
                 turns++
                 negotiation.onNewTurn()
+                if (gameParameters.multiNationAlliances && alliances.isNotEmpty()) {
+                    val allianceNotices = com.unciv.logic.negotiation.AllianceManager.processTurn(alliances, this)
+                    for (civ in civilizations) {
+                        if (civ.isHuman() && civ.isAlive()) {
+                            for (notice in allianceNotices) {
+                                civ.addNotification(
+                                    notice,
+                                    com.unciv.logic.civilization.NotificationCategory.Diplomacy,
+                                    com.unciv.logic.civilization.NotificationIcon.Diplomacy
+                                )
+                            }
+                        }
+                    }
+                }
                 if (DebugUtils.SIMULATE_UNTIL_TURN != 0)
                     debug("Starting simulation of turn %s", turns)
             }

@@ -179,9 +179,53 @@ object DiplomacySceneLoader {
     private val cleanRx = Regex("[^a-z0-9]")
     private val imageExts = setOf("png", "jpg", "jpeg")
 
+    private val cultureFamilies = mapOf(
+        // European
+        "england" to "european", "france" to "european", "germany" to "european",
+        "austria" to "european", "sweden" to "european", "russia" to "european",
+        "america" to "european", "netherlands" to "european", "spain" to "european",
+        "poland" to "european", "portugal" to "european", "brazil" to "european",
+        "venice" to "european",
+        // Mediterranean
+        "rome" to "mediterranean", "greece" to "mediterranean",
+        "byzantium" to "mediterranean", "carthage" to "mediterranean",
+        // Middle Eastern / African
+        "egypt" to "mena", "arabia" to "mena", "persia" to "mena",
+        "babylon" to "mena", "ottoman" to "mena", "ottomans" to "mena",
+        "ethiopia" to "mena", "songhai" to "mena", "assyria" to "mena",
+        "morocco" to "mena", "zulu" to "mena",
+        // East & South Asian
+        "china" to "eastasian", "japan" to "eastasian", "korea" to "eastasian",
+        "siam" to "eastasian", "india" to "eastasian", "indonesia" to "eastasian",
+        // Indigenous / Mesoamerican / Northern Timber
+        "aztec" to "indigenous", "aztecs" to "indigenous", "maya" to "indigenous",
+        "inca" to "indigenous", "iroquois" to "indigenous", "polynesia" to "indigenous",
+        "celts" to "indigenous", "denmark" to "indigenous", "shoshone" to "indigenous",
+        // Steppe / Nomadic
+        "mongolia" to "nomadic", "huns" to "nomadic"
+    )
+
     fun resolveScenesDirectory(): File {
         val baseDir = PlatformLlm.resolveModelsDirectory().parentFile ?: PlatformLlm.resolveModelsDirectory()
         return File(baseDir, "diplomacy-scenes")
+    }
+
+    private fun resolveEpoch(eraKey: String): String = when {
+        eraKey.contains("ancient") || eraKey.contains("classical") ||
+            eraKey.contains("prehistoric") || eraKey.contains("bronze") || eraKey.contains("iron") -> "early"
+        eraKey.contains("medieval") || eraKey.contains("renaissance") ||
+            eraKey.contains("enlightenment") -> "mid"
+        eraKey.contains("industrial") || eraKey.contains("modern") ||
+            eraKey.contains("victorian") -> "late"
+        eraKey.contains("atomic") || eraKey.contains("information") ||
+            eraKey.contains("future") || eraKey.contains("digital") || eraKey.contains("space") -> "future"
+        else -> "early"
+    }
+
+    private fun resolveCultureFamily(civKey: String): String? {
+        cultureFamilies[civKey]?.let { return it }
+        val trimmed = civKey.removePrefix("the")
+        return cultureFamilies[trimmed]
     }
 
     fun findSceneHandle(otherCiv: Civilization, isAtWar: Boolean): FileHandle? {
@@ -191,17 +235,28 @@ object DiplomacySceneLoader {
         val eraKey = normalize(
             try { otherCiv.getEra().name.substringBefore(" ") } catch (_: Throwable) { "ancient" }
         )
+        val epoch = resolveEpoch(eraKey)
+        val culture = resolveCultureFamily(civKey)
 
         val candidateKeys = buildList {
             if (isAtWar) {
-                if (civKey.isNotEmpty()) add("${civKey}war")
+                if (civKey.isNotEmpty()) {
+                    add("${civKey}${epoch}war")
+                    add("${civKey}war")
+                }
                 if (leaderKey.isNotEmpty()) add("${leaderKey}war")
+                add("war$epoch")
+                if (eraKey.isNotEmpty()) add("era${eraKey}war")
+                add("war")
             }
-            if (civKey.isNotEmpty()) add(civKey)
+            if (civKey.isNotEmpty()) {
+                add("${civKey}$epoch")
+                add(civKey)
+            }
             if (leaderKey.isNotEmpty()) add(leaderKey)
-            if (isAtWar && eraKey.isNotEmpty()) add("era${eraKey}war")
+            if (culture != null) add("${culture}$epoch")
             if (eraKey.isNotEmpty()) add("era$eraKey")
-            if (isAtWar) add("war")
+            add("era$epoch")
             add("default")
         }.distinct()
 
@@ -245,6 +300,61 @@ object DiplomacySceneLoader {
 }
 
 /**
+ * Aspect-preserving cover drawable that centre-crops outer wings on narrow screens
+ * and trims the dark floor first on ultra-wide screens so the upper-centre focal arch stays visible.
+ */
+private class AspectCoverDrawable(
+    private val texture: Texture,
+    private val tint: Color
+) : com.badlogic.gdx.scenes.scene2d.utils.BaseDrawable() {
+    private val region = TextureRegion(texture)
+
+    override fun draw(
+        batch: com.badlogic.gdx.graphics.g2d.Batch,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float
+    ) {
+        if (width <= 0f || height <= 0f || texture.width <= 0 || texture.height <= 0) return
+
+        val texAspect = texture.width.toFloat() / texture.height.toFloat()
+        val targetAspect = width / height
+
+        val u: Float
+        val u2: Float
+        val vTop: Float
+        val vBottom: Float
+
+        if (texAspect > targetAspect) {
+            // Narrower than 16:9 (e.g. split pane or mobile portrait): crop left/right wings symmetrically
+            val visibleFrac = (targetAspect / texAspect).coerceIn(0.05f, 1f)
+            val margin = (1f - visibleFrac) * 0.5f
+            u = margin
+            u2 = 1f - margin
+            vTop = 0f
+            vBottom = 1f
+        } else {
+            // Wider than 16:9: crop vertically, trimming the dark lower floor more than the upper focal arch
+            val visibleFrac = (texAspect / targetAspect).coerceIn(0.05f, 1f)
+            val excess = 1f - visibleFrac
+            u = 0f
+            u2 = 1f
+            vTop = excess * 0.35f
+            vBottom = 1f - excess * 0.65f
+        }
+
+        region.setRegion(u, vTop, u2, vBottom)
+
+        val prevPacked = batch.packedColor
+        val cur = batch.color
+        batch.setColor(cur.r * tint.r, cur.g * tint.g, cur.b * tint.b, cur.a * tint.a)
+        batch.draw(region, x, y, width, height)
+        batch.packedColor = prevPacked
+    }
+}
+
+/**
  * Generates cohesive, readable atmospheric backdrops for DiplomacyScreen without requiring external files,
  * and seamlessly blends any custom pixel-art scene found in `diplomacy-scenes/` behind a readable scrim.
  */
@@ -269,15 +379,14 @@ object DiplomacyBackdropBuilder {
                     val filter = if (width <= 320 && height <= 320) Texture.TextureFilter.Nearest else Texture.TextureFilter.Linear
                     setFilter(filter, filter)
                 }
-                val regionDrawable = TextureRegionDrawable(TextureRegion(rawTex))
                 val scrimTint = when (mood) {
-                    DiplomacySceneMood.WAR -> Color(0.55f, 0.36f, 0.34f, 1f)
-                    DiplomacySceneMood.HOSTILE -> Color(0.48f, 0.38f, 0.36f, 1f)
-                    DiplomacySceneMood.FRIENDLY -> Color(0.52f, 0.50f, 0.44f, 1f)
-                    DiplomacySceneMood.ALLIED -> Color(0.46f, 0.50f, 0.58f, 1f)
-                    DiplomacySceneMood.NEUTRAL -> Color(0.46f, 0.47f, 0.52f, 1f)
+                    DiplomacySceneMood.WAR -> Color(0.68f, 0.46f, 0.44f, 1f)
+                    DiplomacySceneMood.HOSTILE -> Color(0.58f, 0.48f, 0.46f, 1f)
+                    DiplomacySceneMood.FRIENDLY -> Color(0.62f, 0.60f, 0.54f, 1f)
+                    DiplomacySceneMood.ALLIED -> Color(0.56f, 0.60f, 0.68f, 1f)
+                    DiplomacySceneMood.NEUTRAL -> Color(0.56f, 0.58f, 0.62f, 1f)
                 }
-                return BackdropResult(regionDrawable.tint(scrimTint), rawTex)
+                return BackdropResult(AspectCoverDrawable(rawTex, scrimTint), rawTex)
             } catch (_: Throwable) {
             }
         }
@@ -340,7 +449,6 @@ object DiplomacyBackdropBuilder {
             pixmap.dispose()
         }
     }
-
     fun dispatchCardBackground(accent: Color, emphasis: Boolean = false): Drawable {
         val base = if (emphasis) Color(0.11f, 0.13f, 0.20f, 0.90f) else Color(0.08f, 0.10f, 0.16f, 0.86f)
         val tinted = base.cpy().lerp(accent, if (emphasis) 0.14f else 0.08f)

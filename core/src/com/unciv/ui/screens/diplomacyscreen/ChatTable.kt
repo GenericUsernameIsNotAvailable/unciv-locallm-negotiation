@@ -374,7 +374,7 @@ internal class ChatTable(
         top()
         diplomacyScreen.rightSideTable.top()
         padTop(topInset + if (keyboardOpen) 4f else DEFAULT_PAD)
-        padBottom(keyboardInset + if (keyboardOpen) 8f else DEFAULT_PAD)
+        padBottom(keyboardInset + if (keyboardOpen) 16f else DEFAULT_PAD)
 
         portraitActor.isVisible = !keyboardOpen
         if (keyboardOpen) {
@@ -414,7 +414,7 @@ internal class ChatTable(
         val cardHeight = if (hasCard) DEAL_CARD_ESTIMATED_HEIGHT else 0f
         val availableForScroll = (visibleHeight - chromeHeight - cardHeight)
             .coerceAtLeast(MIN_SCROLL_HEIGHT)
-        scrollPaneCell.height(availableForScroll)
+        scrollPaneCell.height(availableForScroll).maxHeight(availableForScroll)
 
         invalidateHierarchy()
         diplomacyScreen.rightSideTable.invalidateHierarchy()
