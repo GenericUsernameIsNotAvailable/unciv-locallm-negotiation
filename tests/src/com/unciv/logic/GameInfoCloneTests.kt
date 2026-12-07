@@ -33,6 +33,14 @@ class GameInfoCloneTests {
         field.type == VictoryData::class.java -> VictoryData("someCiv", "someVictory", 7)
         field.type == HashMap::class.java && field.name == "diplomaticVictoryVotesCast" -> hashMapOf<String, String?>("a" to "b", "c" to null)
         field.type == ArrayList::class.java && field.name == "unitNamesTaken" -> arrayListOf("Some Name")
+        field.type == ArrayList::class.java && field.name == "alliances" -> arrayListOf(
+            com.unciv.logic.negotiation.DiplomaticAlliance().apply {
+                id = "test_alliance"
+                name = "Test Alliance"
+                foundedTurn = 1
+                memberCivs.add("Rome")
+            }
+        )
         else -> throw AssertionError(
             "GameInfo has a new serialized field '${field.name}' of type ${field.type.simpleName}: " +
                 "make GameInfo.clone() copy it, then teach this test a distinct value for it (or list it as structured/notCloned)")
