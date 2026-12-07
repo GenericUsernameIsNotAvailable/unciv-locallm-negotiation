@@ -100,7 +100,7 @@ class CrashScreen(val exception: Throwable) : BaseScreen() {
         /// The $lastScreenType substitution is the only one completely under the control of this class— Everything else can, in theory, have new lines in it due to containing strings or custom .toString behaviour with new lines (which… I think Table.toString or something actually does). So normalize indentation for basically everything.
         return """
             **Platform:** ${Gdx.app.type.toString().prependIndentToOnlyNewLines(subIndent)}
-            **Version:** ${UncivGame.VERSION.toNiceString().prependIndentToOnlyNewLines(subIndent)} | Unciv-LLM v1.4.3-negotiation
+            **Version:** ${UncivGame.VERSION.toNiceString().prependIndentToOnlyNewLines(subIndent)} | Unciv-LLM v1.4.10-negotiation
             **Rulesets:** ${RulesetCache.keys.toString().prependIndentToOnlyNewLines(subIndent)}
             **Last Screen:** `$lastScreenType`
             **A-star pathing enabled:** ${UncivGame.Current.settings.useAStarPathfinding}

@@ -190,11 +190,12 @@ class DiplomacyScreen(
         if (portraitDrawerOpen) {
             rebuildPortraitDrawerList(navWidth)
             val drawerBg = skinStrings.getUiBackground("General/Border", tintColor = Color(0.06f, 0.08f, 0.14f, 0.97f))
+            val drawerHeight = (this@DiplomacyScreen.stage.height * 0.42f).coerceIn(180f, 380f)
             val drawerWrapper = Table().apply {
                 background = drawerBg
                 pad(6f)
                 add(portraitDrawerScroll).width((navWidth - 16f).coerceAtLeast(240f))
-                    .height((stage.height * 0.42f).coerceIn(180f, 380f))
+                    .height(drawerHeight)
             }
             portraitNavContainer.add(drawerWrapper).width(navWidth).left().row()
         }
