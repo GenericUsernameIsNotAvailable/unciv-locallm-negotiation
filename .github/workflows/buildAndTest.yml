@@ -69,7 +69,7 @@ jobs:
             const failures = fs.readFileSync('test_failures.txt', 'utf8');
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
 
-            const body = `## ❌ Test Failures Detected
+            const body = `## Test Failures Detected
 
             The following tests failed in this PR:
 

@@ -626,7 +626,6 @@ internal class AllianceSummitTable(
                         when (reply) {
                             is ChatSession.Reply.Said -> reply.text
                             is ChatSession.Reply.Failed -> fallbackSummitReply(memberCiv, alliance, eval.score, eval.reasons.firstOrNull())
-                            else -> fallbackSummitReply(memberCiv, alliance, eval.score, eval.reasons.firstOrNull())
                         }
                     } catch (_: Throwable) {
                         fallbackSummitReply(memberCiv, alliance, eval.score, eval.reasons.firstOrNull())
