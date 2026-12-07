@@ -1,3 +1,4 @@
+# Reindex Actions workflow
 # Jobs to test the code base and build the client and server app
 name: Build and test
 
